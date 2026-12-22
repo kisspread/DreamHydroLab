@@ -4,6 +4,7 @@
 
 namespace LabTropics
 {
+    FHydroWakeSource Route(float T);
     struct FField
     {
         FHydroWake Trail;

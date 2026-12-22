@@ -15,6 +15,10 @@ public:
     {
         return Pipeline.SnapshotSync(TEXT("Bubbles"), Bytes, Error);
     }
+    bool InspectFoam(TArray<uint8>& Bytes, FString& Error) const
+    {
+        return Pipeline.SnapshotSync(TEXT("Foam"), Bytes, Error);
+    }
 #endif
 
 private:

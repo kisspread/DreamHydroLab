@@ -7,12 +7,19 @@ public class DreamHydroLab : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         bUseUnity = false;
-        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
+        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "DreamHydro" });
         PrivateDependencyModuleNames.AddRange(new[] {
-            "DreamHydro", "DreamComputeShader", "DreamGUI", "Niagara",
+            "DreamComputeShader", "DreamGUI", "Niagara",
             "ProceduralMeshComponent", "InputCore", "RenderCore", "RHI", "Projects"
         });
         RuntimeDependencies.Add("$(ProjectDir)/DreamSource/Compute/Shared/Wind.bin", StagedFileType.NonUFS);
+
+        // Only the optional lab adapter knows about the sound plugin.
+        string FieldHeader = Path.Combine(EngineDirectory, "Plugins", "Marketplace", "DreamSFX",
+            "Source", "DreamSFXRuntime", "Public", "DreamSFXField.h");
+        bool HasSoundField = File.Exists(FieldHeader);
+        PrivateDefinitions.Add("HYDROLAB_WITH_SFX=" + (HasSoundField ? "1" : "0"));
+        if (HasSoundField) PrivateDependencyModuleNames.Add("DreamSFXRuntime");
 
         // The upstream release branch predates the environment interface.
         string Interface = Path.Combine(EngineDirectory, "Plugins", "Marketplace", "DreamDynamicWorld",

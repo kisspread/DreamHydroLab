@@ -215,11 +215,10 @@ void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScal
     if (Hint.IsValid() && (Scene!=LastScene || IceMM!=LastIce))
     {
         FString Message=TEXT("Drag to orbit    /    Scroll to zoom    /    V  Camera");
-        if(Scene==0) Message=TEXT("V  Camera      D  Dive      X  Waterline");
+        if(Scene==0||Scene==3||Scene==4||Scene==8) Message=TEXT("D  Dive    X  Waterline    PgUp / PgDn  Depth");
         if(Scene==5) Message=FString::Printf(TEXT("V  Camera     I  Ice thickness    %.0f mm"),IceMM);
         if(Scene==6) Message=TEXT("V  Foam edge      R  Replay swash");
         if(Scene==7) Message=TEXT("V  Shore view      R  Ride again");
-        if(Scene==8) Message=TEXT("V  Wake view      R  Replay");
         if(Scene==9) Message=TEXT("V  Change view      Click for ripples");
         if(Scene==10) Message=TEXT("V  Waterline      R  Replay calving");
         if(Scene==11) Message=TEXT("V  Overhead      R  Replay drift");

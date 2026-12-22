@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Max Liebscher and WateryJS contributors.
 #include "HydroLabCoast.h"
 #include "HydroCoast.h"
+#include "HydroLabBarrel.h"
 
 namespace LabCoast
 {
@@ -188,7 +189,7 @@ namespace
     }
     void Barrel(float T,Mesh& M)
     {
-        constexpr int Rows=269,Columns=138;
+        constexpr int Rows=BarrelData::Rows-1,Columns=BarrelData::Columns-1;
         for(int I=0;I<=Rows;++I){
             const float U=2.f*I/Rows-1.f;
             const float X=Chase(T)+U*(8.f+U*U*10.f);
@@ -218,15 +219,16 @@ namespace
         }
         // Ballistic spray from the down-going tip. Each bead follows its own release event.
         FRandomStream R(965);
-        for(int I=0;I<2450;++I){
-            const float Age=FMath::Fmod(T+R.FRand(),.39f);
-            const float X=Chase(T-Age)+R.FRandRange(-6.8f,3.6f);
+        for(int I=0;I<BarrelData::Droplets;++I){
+            const BarrelData::FDrop Seed(I,R);
+            const float Age=FMath::Fmod(T+Seed.Phase,.39f);
+            const float X=Chase(T-Age)+Seed.Along;
             const FSection Wave=Break(X,T-Age);
             const bool Splash=I%3!=0;
-            const FVector2D P=Wave.Point(.414f+.061f*R.FRand());
-            const V Velocity(R.FRandRange(-.83f,.83f),R.FRandRange(-.34f,1.98f),R.FRandRange(-.89f,.35f)+(Splash?1.94f:0.f));
+            const FVector2D P=Wave.Point(Seed.Station);
+            const V Velocity(Seed.Velocity);
             const V At=V(X,P.X,Splash?.056f:P.Y)+Velocity*Age-Up(4.905f*Age*Age);
-            const float Radius=R.FRandRange(.0015f,.008f);
+            const float Radius=Seed.Radius;
             if(At.Z<0. || Wave.Flight<.32f || (Splash&&Wave.Flight<.63f)) continue;
             const C White(.76f,.92f,.97f,.09f);
             const V Tail=(Velocity-Up(9.81f*Age))*Radius;
@@ -237,6 +239,26 @@ namespace
             M.Quad(K,K+1,K+2,K+3);
         }
     }
+}
+
+float Breaking(float Time,FVector& PositionM,float& ImpactSpeedMS)
+{
+    constexpr int Samples=40;
+    PositionM=FVector::ZeroVector;
+    ImpactSpeedMS=0;
+    float Sum=0;
+    for(int I=0;I<Samples;++I)
+    {
+        const float X=Chase(Time)+10.4f*(I+.5f)/Samples-6.8f;
+        const auto Wave=Break(X,Time);
+        const auto Lip=Wave.Point(10.f/23.f);
+        const float Impact=Wave.Fold*Ease((Wave.Flight-.63f)/.37f);
+        PositionM+=FVector(X,Lip.X,0)*Impact;
+        ImpactSpeedMS+=Impact*Wave.Flight*sqrtf(2.f*9.81f*.512f*Wave.Height);
+        Sum+=Impact;
+    }
+    if(Sum>0.f){PositionM/=Sum;ImpactSpeedMS/=Sum;}
+    return Sum/Samples;
 }
 
 void Build(int Id, FHydroLabMesh& M)
@@ -316,8 +338,33 @@ float Surface(int Id,float X,float Y,float T,FVector2D& Flow,FVector2D& Foam)
     }
     const FSection Wave=Break(X,T);
     const float Delta=Y-Wave.Base;
-    const float Contact=Bell((Delta-Wave.Height*1.54f)*3.f)*Wave.Flight;
-    Foam=FVector2D(.63f*Contact+.17f*Bell(Delta-1.82f),Contact);
+    float Contact=0.f,Trail=0.f;
+    // Advect short-lived air parcels in the shoreward jet after impact.
+    // Reject the outer grid before evaluating the history. The active lip
+    // spans [-9,7] around the moving crest, with less than 1.2 m of drift.
+    if(Y>=-4.f && Y<=6.f && fabsf(X-Chase(T))<10.5f)
+    {
+        // At station 10/23 the spline is exactly on a knot. The launch
+        // distance is affine in flight progress. Cache its endpoint values.
+        static const double Flat=FSection{0,1,0,0}.Point(10.f/23.f).X;
+        static const double Start=FSection{0,1,0,1}.Point(10.f/23.f).X;
+        static const double End=FSection{0,1,1,1}.Point(10.f/23.f).X;
+        auto Lip=[](const FSection& W)
+        {
+            const double Tip=FMath::Lerp(Start,End,double(W.Flight));
+            return float(W.Base+W.Height*FMath::Lerp(Flat,Tip,double(W.Fold)));
+        };
+        Contact=Bell((Y-Lip(Wave))*3.f)*Wave.Fold*Ease((Wave.Flight-.63f)/.37f);
+        for(int I=1;I<=4;++I)
+        {
+            const float Age=.19f*I;
+            const auto Past=Break(X-.17f*Age,T-Age);
+            const float Birth=Past.Fold*Ease((Past.Flight-.63f)/.37f);
+            const float Front=Lip(Past)+Age*(1.86f-.81f*Age);
+            Trail+=Birth*Bell((Y-Front)/(.14f+.28f*Age))*expf(-1.72f*Age);
+        }
+    }
+    Foam=FVector2D(Sat(.83f*Contact+.57f*Trail+.12f*Bell(Delta-1.82f)),Contact);
     Flow=FVector2D(.17f,1.6f+Contact);
     const float Reach=Y-Shelf(X);
     const float Wash=Ease((Y-2.64f)*.81f)*(.085f+.078f*sinf(3.2f*T-.78f*X-1.8f*Y));

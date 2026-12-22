@@ -37,6 +37,11 @@
             "Name": "DreamDynamicWorld",
             "Enabled": true,
             "Optional": true
+        },
+        {
+            "Name": "DreamSFX",
+            "Enabled": true,
+            "Optional": true
         }
     ]
 }

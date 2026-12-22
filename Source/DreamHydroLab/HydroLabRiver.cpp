@@ -559,6 +559,54 @@ static void Pads(float Time,FHydroLabMesh& M)
     }
 }
 
+// Rendering and re-entry use the same analytic trajectory. Every launch starts
+// 34 mm above the receiving plane; duration includes the final descending arc.
+static constexpr int SprayCount=1120;
+struct FDrop
+{
+    static constexpr float Lift=.034f, Gravity=9.81f;
+    float Upward, Duration, Age;
+    Vec Origin, Velocity;
+    float Radius, Energy;
+
+    FDrop(int Index,float Time)
+    {
+        Upward=.75f+2.37f*Lattice(Index,5);
+        Duration=(Upward+sqrtf(Upward*Upward+2.f*Gravity*Lift))/Gravity;
+        Age=FMath::Fmod(Time+Lattice(Index,1),Duration);
+    }
+
+    bool Launch(int Index,float Birth)
+    {
+        const float Y=(Lattice(Index,17)-.5f)*7.87f;
+        const auto Hit=Landing(Y,Birth);
+        Energy=Sat(float(Hit.Energy)*.095f);
+        if(Energy<.023f) return false;
+        Origin=Hit.Position;
+        Velocity=Vec((-.38f-1.51f*Lattice(Index,7))*(.64f+.36f*Energy),1.38f*(Lattice(Index,21)-.5f),Upward);
+        Radius=(.0031f+.0132f*Lattice(Index,41))*(.61f+.39f*Energy);
+        return true;
+    }
+
+    Vec At(float Elapsed) const
+    {
+        return Origin+Velocity*Elapsed+Up(Lift-.5f*Gravity*Elapsed*Elapsed);
+    }
+};
+
+static void CollectReturns(float Time,float Dt,TArray<FVector4f>& Returns)
+{
+    // Dt is at most 80 ms, less than the shortest ballistic flight (189 ms).
+    // An age wrap marks exactly one impact from the preceding launch.
+    for(int J=0;J<SprayCount;++J)
+    {
+        FDrop Drop(J,Time);
+        if(Drop.Age>=Dt || !Drop.Launch(J,Time-Drop.Age-Drop.Duration)) continue;
+        const Vec Hit=Drop.At(Drop.Duration);
+        Returns.Emplace(float(Hit.X),float(Hit.Y),FDrop::Gravity*Drop.Duration-Drop.Upward,Drop.Radius);
+    }
+}
+
 static void Curtain(float Time,FHydroLabMesh& M)
 {
     constexpr int Across=296, Flight=61, Approach=17;
@@ -631,23 +679,15 @@ static void Curtain(float Time,FHydroLabMesh& M)
 
     // The pool throws spray using the actual energy and velocity of the arriving
     // packet at the droplet's birth. Pausing or seeking never changes a trajectory.
-    for(int J=0;J<1120;++J)
+    for(int J=0;J<SprayCount;++J)
     {
-        const float Y=(Lattice(J,17)-.5f)*7.87f;
-        const float Height=.75f+2.37f*Lattice(J,5);
-        const float Period=Height*(2.f/9.81f);
-        const float Age=FMath::Fmod(Time+Lattice(J,1),Period);
-        const FHydroWaterfallSample Hit=Landing(Y,Time-Age);
-        const float Energy=Sat(float(Hit.Energy)*.095f);
-        if(Energy<.023f) continue;
-        const float Upward=Height*(.46f+.54f*Energy);
-        Vec Velocity(-.38f-1.51f*Lattice(J,7),1.38f*(Lattice(J,21)-.5f),Upward);
-        Vec P=Hit.Position+Velocity*Age+Up(.034-4.905*Age*Age);
-        if(P.Z<-.01) continue;
-        Velocity.Z-=9.81*Age;
-        const float Width=(.0031f+.0132f*Lattice(J,41))*(.61f+.39f*Energy);
-        Vec Tip=Velocity*Width;
-        const float Fade=Ramp(0,.04f,Age)*(1.f-Ramp(.72f,1.f,Age/Period));
+        FDrop Drop(J,Time);
+        if(!Drop.Launch(J,Time-Drop.Age)) continue;
+        const float Age=Drop.Age, Energy=Drop.Energy, Width=Drop.Radius;
+        const float Y=float(Drop.Origin.Y);
+        const Vec P=Drop.At(Age);
+        const Vec Tip=(Drop.Velocity-Up(FDrop::Gravity*Age))*Width;
+        const float Fade=Ramp(0,.04f,Age)*(1.f-Ramp(.87f,1.f,Age/Drop.Duration));
         const Col C=Tint(Col(.832f,.941f,.984f),.64f+.35f*Lattice(J,51),Fade*(.34f+.61f*Energy));
         const FVector2D UV(Y,Age);
         int K=M.V(P-Tip,C,UV);
@@ -679,6 +719,7 @@ void FHydroLabCurrent::Setup(int Id)
         Bubbles.Reset();
         Falls=Id==2;
         Impacts.Reset();
+        SprayReturns.Reset();
         if(Falls) Impacts.SetNumZeroed(Cols);
         if(Id!=1 && !Falls){Field=FHydroRiverFlow(); return;}
         FHydroLabMesh Empty;
@@ -721,8 +762,10 @@ void FHydroLabCurrent::Setup(int Id)
     }
 void FHydroLabCurrent::Advance(float T)
     {
+        SprayReturns.Reset();
         if(!Field.Rows || T==Clock)return;
         if(Falls){
+            LabRiver::CollectReturns(T,FMath::Clamp(T-Clock,0.f,.08f),SprayReturns);
             for(int J=0;J<Cols;J++){
                 float Y=Width*((J+.5f)/Cols-.5f);
                 const auto Hit=LabRiver::Landing(FMath::Clamp(Y,-4.15f,4.15f),T);

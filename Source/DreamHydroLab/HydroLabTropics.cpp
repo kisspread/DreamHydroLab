@@ -76,7 +76,7 @@ static void Rock(Mesh& M,V P,V Scale,C Dye,FRandomStream& RNG,int Sides=9,int Ri
     }
 }
 
-static FHydroWakeSource Route(float T)
+FHydroWakeSource Route(float T)
 {
     // Unbounded time and smooth heading through the loop seam.
     float A=.39f*T-.63f;
