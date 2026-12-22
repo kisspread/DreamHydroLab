@@ -13,6 +13,8 @@ Unreal Engine 5.8 water simulation library. Enable the plugin and add DreamHydro
 | HydroWake.h | Reconstruct bow waves and propeller foam from a sampled trajectory. The history function takes absolute seconds and returns position and velocity. |
 | HydroPolar.h | Evaluate an impact wave, seasonal freeze and melt fractions, and swell attenuation under ice. |
 | HydroEnvironment.h | Map horizontal wind and local rain to a bounded visual ripple multiplier. |
+| HydroLens.h | Interpolate an ascending rectilinear mesh with the same diagonal as the renderer. The returned gradient describes the local plane. Lens progress supports reversible and manual crossings. |
+| HydroAcoustics.h | Emit bounded source batches with energy in joules, speed in m/s, position in metres and observation time in seconds. The observer can convert them to particle events. |
 
 ## Optional GPU programs
 
@@ -20,7 +22,8 @@ DreamComputeShader can load the programs under DreamSource/Compute. They use ind
 
 * HydroWind retains a packed atlas of 256 RGBA8 frames, 128 × 128 each. HydroStream accepts six frames per update. The bands use 96, 96 and 64 frames with periods of 6.4, 5.6 and 2.4 seconds. The resident version takes frame coordinates, the streaming version takes interpolation weights. Both produce 128 × 384 RGBA16F.
 * IcePack generates one transform per floe. Supply the centre (m), initial phase (rad), openness and footprint radius (m) once. Each step takes seconds, frozen fraction and melt fraction. Sample the two rows of the 1024 × 2 RGBA16F texture at texel centres at mip 0. Row 0 gives scaled cosine minus one, scaled sine and the XY translation in metres. Row 1 gives heave in metres, the two surface derivatives and relative thickness change. The host applies these to the undeformed mesh.
-* Plunge advects a passive air fraction through a local 96 × 129 × 16 volume. Supply the static channel on reset and 129 impact samples per step. Spacing in metres is (23/340, 9.2/129, 0.05) in downstream, across and depth order. The output packs shallow scattering, deep scattering and surface density. The prescribed current and jet entrainment do not solve a coupled free surface or pressure field.
+* Barrel takes a static table of 139 cross-section coefficients and three float4 records for each of 2,450 spray slots. It evaluates the folding sheet and ballistic spray in a 512 × 128 RGBA16F texture. Sample XYZ offsets in metres at mip zero using vertex index in row-major order. Sheet vertices occupy the first 37,530 texels. Spray uses four vertices per drop and the alpha channel marks live drops.
+* Plunge advects a passive air fraction through a local 96 × 129 × 16 volume. Supply the static channel on reset, 129 impact samples and a 96 × 129 grid of spray contact doses per step. Rising bubbles replenish a separately transported surface film. Spacing in metres is (23/340, 9.2/129, 0.05) in downstream, across and depth order. The output packs shallow scattering, deep scattering surface density and foam coverage. The prescribed current and jet entrainment do not solve a coupled free surface or pressure field.
 
 Run Unreal automation with the DreamHydro. prefix. The DreamHydroLab host adds GPU comparisons and an example of sampling the public DreamDynamicWorld interface.
 
