@@ -11,7 +11,7 @@
 namespace HydroLabDockDesign
 {
     constexpr float W = 840.f;
-    constexpr float H = 114.f;
+    constexpr float H = 157.f;
     constexpr float BottomGap = 18.f;
     const FColor Mint(157, 248, 225);
     const FColor Ink(8, 36, 41);
@@ -38,12 +38,20 @@ namespace HydroLabDockDesign
         {487, 12, 107, 37, TEXT("Lagoon")},
         {600, 12, 107, 37, TEXT("Open sea")},
         {713, 12, 111, 37, TEXT("Ice edge")},
-        {739, 71, 85, 32, TEXT("Pause")},
-        {565, 71, 85, 32, TEXT("Reset  R")},
-        {394, 71, 32, 32, TEXT("-")},
-        {497, 71, 32, 32, TEXT("+")},
-        {658, 71, 73, 32, TEXT("Hide  H")}
+        {148, 55, 107, 37, TEXT("Beach")},
+        {261, 55, 107, 37, TEXT("Wave ride")},
+        {374, 55, 107, 37, TEXT("Skiff")},
+        {487, 55, 107, 37, TEXT("Mangroves")},
+        {600, 55, 107, 37, TEXT("Glacier")},
+        {713, 55, 111, 37, TEXT("Pack ice")},
+        {739, 114, 85, 32, TEXT("Pause")},
+        {565, 114, 85, 32, TEXT("Reset  R")},
+        {394, 114, 32, 32, TEXT("-")},
+        {497, 114, 32, 32, TEXT("+")},
+        {658, 114, 73, 32, TEXT("Hide  H")}
     };
+
+    static_assert(UE_ARRAY_COUNT(Regions)==HydroControls::ButtonCount);
 
     float DisplayScale(int Width, int Height)
     {
@@ -123,20 +131,21 @@ void FHydroLabDock::Create(APlayerController* PC)
         Paint(Add<UDreamRectBlock>(Dock, Bar.Label, Bar), Mint, 1.5f);
     }
     Label(Dock, {47, 12, 92, 37, TEXT("Hydro Lab")}, 18, White, true);
-    Paint(Add<UDreamRectBlock>(Dock, TEXT("Rule"), {16, 60, 808, 1, nullptr}), FColor(180, 235, 230, 43), 0);
-    Hint=Label(Dock, {14, 70, 310, 34, TEXT("Drag to orbit    /    Scroll to zoom    /    Click for ripples")}, 12, Quiet);
-    Label(Dock, {332, 71, 58, 32, TEXT("Waves")}, 14, White);
-    WaveAmount = Label(Dock, {426, 71, 71, 32, TEXT("1.00x")}, 14, Mint, true);
-    Paint(Add<UDreamRectBlock>(Dock, TEXT("Divider"), {546, 75, 1, 24, nullptr}), FColor(180, 235, 230, 50), 0);
+    Counter=Label(Dock, {15, 55, 120, 37, TEXT("<    01 / 12    >")}, 14, Mint, true);
+    Paint(Add<UDreamRectBlock>(Dock, TEXT("Rule"), {16, 103, 808, 1, nullptr}), FColor(180, 235, 230, 43), 0);
+    Hint=Label(Dock, {14, 113, 310, 34, TEXT("Drag to orbit    /    Scroll to zoom    /    Click for ripples")}, 12, Quiet);
+    Label(Dock, {332, 114, 58, 32, TEXT("Waves")}, 14, White);
+    WaveAmount = Label(Dock, {426, 114, 71, 32, TEXT("1.00x")}, 14, Mint, true);
+    Paint(Add<UDreamRectBlock>(Dock, TEXT("Divider"), {546, 118, 1, 24, nullptr}), FColor(180, 235, 230, 50), 0);
 
     for (int I = 0; I < int(UE_ARRAY_COUNT(Regions)); ++I)
     {
         const FRegion& Box = Regions[I];
         UDreamRectBlock* Background = Add<UDreamRectBlock>(Dock, Box.Label, Box);
-        Paint(Background, Base, I == 6 ? 16.f : 9.f);
+        Paint(Background, Base, I == HydroControls::Pause ? 16.f : 9.f);
         Buttons[I] = Background;
-        const float Size = I < 6 ? 15.f : (I == 8 || I == 9 ? 21.f : 14.f);
-        Captions[I] = Label(Dock, Box, Size, White, I <= 6);
+        const float Size = I < HydroControls::Count ? 15.f : (I == HydroControls::Smaller || I == HydroControls::Larger ? 21.f : 14.f);
+        Captions[I] = Label(Dock, Box, Size, White, I <= HydroControls::Pause);
     }
     Update(0, false, false, 1.f);
 }
@@ -153,7 +162,9 @@ int FHydroLabDock::Hit(float X, float Y, int Width, int Height) const
     {
         if (Regions[I].Contains(X, Y)) return I;
     }
-    return 11;
+    if (X>=15 && X<135 && Y>=55 && Y<92)
+        return (LastScene + (X<75 ? -1 : 1) + HydroControls::Count) % HydroControls::Count;
+    return HydroControls::ButtonCount;
 }
 
 void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScale, float IceMM)
@@ -187,23 +198,31 @@ void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScal
     if (Hot == LastHover && Scene == LastScene && bPaused == bLastPaused && LastWave == WaveScale && LastIce==IceMM) return;
     if (LastWave != WaveScale && WaveAmount.IsValid())
         WaveAmount->SetText(FText::FromString(FString::Printf(TEXT("%.2fx"), WaveScale)));
-    if (bPaused != bLastPaused && Captions[6].IsValid())
-        Captions[6]->SetText(FText::FromString(bPaused ? TEXT("Play") : TEXT("Pause")));
+    if (bPaused != bLastPaused && Captions[HydroControls::Pause].IsValid())
+        Captions[HydroControls::Pause]->SetText(FText::FromString(bPaused ? TEXT("Play") : TEXT("Pause")));
     for (int I = 0; I < int(UE_ARRAY_COUNT(Regions)); ++I)
     {
-        const bool bDisabled = (I == 8 && WaveScale <= .25f) || (I == 9 && WaveScale >= 2.f);
-        const bool bAccent = I == Scene || I == 6;
+        const bool bDisabled = (I == HydroControls::Smaller && WaveScale <= .25f) || (I == HydroControls::Larger && WaveScale >= 2.f);
+        const bool bAccent = I == Scene || I == HydroControls::Pause;
         const bool bHot = I == Hot && !bDisabled;
         const FColor Fill = bAccent ? (bHot ? White : Mint) : (bHot ? Hover : Base);
         const FColor Tint = bDisabled ? FColor(95, 122, 126) : (bAccent ? Ink : White);
         if (Buttons[I].IsValid()) Buttons[I]->SetBodyColor(Fill);
         if (Captions[I].IsValid()) Captions[I]->SetColor(Tint);
     }
+    if (Counter.IsValid() && Scene!=LastScene)
+        Counter->SetText(FText::FromString(FString::Printf(TEXT("<    %02d / %02d    >"),Scene+1,HydroControls::Count)));
     if (Hint.IsValid() && (Scene!=LastScene || IceMM!=LastIce))
     {
         FString Message=TEXT("Drag to orbit    /    Scroll to zoom    /    V  Camera");
         if(Scene==0) Message=TEXT("V  Camera      D  Dive      X  Waterline");
         if(Scene==5) Message=FString::Printf(TEXT("V  Camera     I  Ice thickness    %.0f mm"),IceMM);
+        if(Scene==6) Message=TEXT("V  Foam edge      R  Replay swash");
+        if(Scene==7) Message=TEXT("V  Shore view      R  Ride again");
+        if(Scene==8) Message=TEXT("V  Wake view      R  Replay");
+        if(Scene==9) Message=TEXT("V  Change view      Click for ripples");
+        if(Scene==10) Message=TEXT("V  Waterline      R  Replay calving");
+        if(Scene==11) Message=TEXT("V  Overhead      R  Replay drift");
         Hint->SetText(FText::FromString(Message));
     }
     LastIce=IceMM;

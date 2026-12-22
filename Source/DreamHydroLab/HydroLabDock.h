@@ -2,6 +2,16 @@
 
 #include "CoreMinimal.h"
 
+namespace HydroControls
+{
+    constexpr int Count = 12;
+    enum EAction : int
+    {
+        Pause = Count, Reset, Smaller, Larger, Hide, ButtonCount,
+        Dive = ButtonCount, Waterline, Alternate, Thickness, ActionCount
+    };
+}
+
 class APlayerController;
 class UDreamWidget;
 class UDreamText;
@@ -21,10 +31,11 @@ private:
     TWeakObjectPtr<APlayerController> Player;
     TWeakObjectPtr<UDreamWidget> Page;
     TWeakObjectPtr<UDreamWidget> Panel;
-    TWeakObjectPtr<UDreamRectBlock> Buttons[11];
-    TWeakObjectPtr<UDreamText> Captions[11];
+    TWeakObjectPtr<UDreamRectBlock> Buttons[HydroControls::ButtonCount];
+    TWeakObjectPtr<UDreamText> Captions[HydroControls::ButtonCount];
     TWeakObjectPtr<UDreamText> WaveAmount;
     TWeakObjectPtr<UDreamText> Hint;
+    TWeakObjectPtr<UDreamText> Counter;
     int LastScene = -1;
     int LastHover = -1;
     bool bLastPaused = false;

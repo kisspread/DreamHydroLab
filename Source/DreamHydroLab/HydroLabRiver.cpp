@@ -1,4 +1,5 @@
 #include "HydroLabRiver.h"
+#include "Async/ParallelFor.h"
 // Creek, riparian vegetation and plunge studies adapted from WateryJS (MIT).
 // Coordinates here are metres: the camera looks upstream along +X.
 #include "HydroWaterfall.h"
@@ -572,13 +573,19 @@ static void Curtain(float Time,FHydroLabMesh& M)
         Lane.Age=Fall.Impact(Lane.Lip,Time).Age;
     }
     // Draw upstream first. The final row enters the pool so the moving seam stays sealed.
-    int Previous[Across+1]={};
-    for(int I=-Approach;I<=Flight+1;++I)
+    // Partition sheet samples by row. Build topology after the join so adjacent
+    // columns can still tear without concurrent appends to the index buffer.
+    constexpr int Pitch=Across+1, Rows=Approach+Flight+2;
+    const int Start=M.P.Num();
+    M.P.AddUninitialized(Rows*Pitch);
+    M.Tex.AddUninitialized(Rows*Pitch);
+    M.Colors.AddUninitialized(Rows*Pitch);
+    ParallelFor(Rows,[&](int Row)
     {
+        const int I=Row-Approach;
         const double D=-double(I)/Approach;
         const double Distance=1.8*D+10.6*D*D*D*D*D;
         const float F=Sat(float(I)/Flight);
-        int LastCorner=0;
         for(int J=0;J<=Across;++J)
         {
             const FLane& Lane=Lanes[J];
@@ -602,19 +609,23 @@ static void Curtain(float Time,FHydroLabMesh& M)
             const float White=Ramp(.12f,.79f,Air);
             Col C=FMath::Lerp(Water,Foam,White)+Col(.54f,.67f,.698f)*Glint;
             const float Opacity=Coverage*FMath::Lerp(.64f+.22f*Rope,.987f,White)*(1.f-Thin*(1.f-Thread)*F);
-            const int K=M.V(WorldPoint(P.Position),Tint(C,Shade,Opacity),FVector2D(Y,Age));
-            if(I>-Approach&&J)
-            {
-                const int Other=Previous[J];
-                // Adjacent packets leaving a tooth at different speeds can separate
-                // by tens of centimetres. Never bridge empty space with a broad quad.
-                const double Gap=FMath::Abs(M.P[Other].X-M.P[LastCorner].X);
-                const double Limit=14.0+11.0*(1.-F);
-                if(Gap<Limit&&(M.Colors[K].A+M.Colors[K-1].A+M.Colors[LastCorner].A+M.Colors[Other].A>.025f))
-                    M.Quad(LastCorner,Other,K,K-1);
-            }
-            LastCorner=Previous[J];
-            Previous[J]=K;
+            const int K=Start+Row*Pitch+J;
+            M.P[K]=WorldPoint(P.Position)*100.;
+            M.Colors[K]=Tint(C,Shade,Opacity);
+            M.Tex[K]=FVector2D(Y,Age);
+        }
+    });
+    M.Idx.Reserve(M.Idx.Num()+(Rows-1)*Across*6);
+    for(int Row=1;Row<Rows;++Row)
+    {
+        const double Limit=14.+11.*(1.-Sat(float(Row-Approach)/Flight));
+        for(int J=1;J<Pitch;++J)
+        {
+            const int K=Start+Row*Pitch+J;
+            const int A=K-Pitch-1,B=K-Pitch;
+            const double Gap=FMath::Abs(M.P[B].X-M.P[A].X);
+            if(Gap<Limit && M.Colors[K].A+M.Colors[K-1].A+M.Colors[A].A+M.Colors[B].A>.025f)
+                M.Quad(A,B,K,K-1);
         }
     }
 

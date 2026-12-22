@@ -28,7 +28,7 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void Tick(float Dt) override;
-    UPROPERTY(EditAnywhere,Category="Water",meta=(ClampMin="1",ClampMax="6")) int32 FirstStudy=1;
+    UPROPERTY(EditAnywhere,Category="Water",meta=(ClampMin="1",ClampMax="12")) int32 FirstStudy=1;
     UPROPERTY(EditAnywhere, Category="Water") bool bUseWorldWeather=true;
     UPROPERTY(EditAnywhere, Category="Water") bool bLowMemory=false;
 private:
@@ -41,6 +41,7 @@ private:
     UPROPERTY() TObjectPtr<USceneCaptureComponent2D> Through;
     UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> Atlas;
     UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> PlumeMap;
+    UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> IceMotion;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> WaterMat;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> BankMat;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SkyMat;
