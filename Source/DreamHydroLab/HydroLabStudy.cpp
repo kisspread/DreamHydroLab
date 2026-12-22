@@ -1,0 +1,428 @@
+#include "HydroLabStudy.h"
+#include "HydroLabFilm.h"
+#include "Camera/CameraComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Engine/GameViewportClient.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "ProceduralMeshComponent.h"
+#include "UnrealClient.h"
+#include "InputKeyEventArgs.h"
+
+#include "HydroLabRiver.h"
+#include "HydroLabWind.h"
+#include "HydroLabPlume.h"
+#include "HydroEnvironment.h"
+#if HYDROLAB_WITH_DDW
+#include "DDWInterfaceSubsystem.h"
+#endif
+
+struct FHydroLabRuntime
+{
+    int Id=0,Frame=0;
+    TUniquePtr<FHydroLabFilm> Film;
+    bool Under=false,Low=false,Paused=false,Hidden=false,Dragging=false,Travel=false,QA=false;
+    float Time=0,Scale=1,Yaw=0,Pitch=0,Zoom=1;
+    FVector Eye,Look;
+    FVector2D Last,Start;
+    struct FPointer {FVector2D Position; bool Down;};
+    TArray<FPointer> PointerEvents;
+    FDelegateHandle PointerHandle;
+    TArray<FVector3f> Touches;
+    FHydroOcean Ocean;
+    FHydroLabCurrent Current;
+    float IceMM=16;
+    bool Alternate=false;
+    TArray<FVector2D> FlowUV,FoamUV;
+    FHydroLabWind Wind;
+    FHydroLabPlume Plume;
+    bool UsePlume=true;
+    FHydroEnvironment Environment;
+    bool UseWeather=false;
+    FHydroLabMesh Grid,Moving;
+    void Displace(UProceduralMeshComponent* Target){
+        constexpr int N=225;
+        Current.Advance(Time);
+        if(Id==4)Ocean.Update(Time);
+        if(Grid.P.IsEmpty()){
+            auto Knot=[](float A){return A*9.f+132.f*FMath::Pow(A,9.f);};
+            for(int J=0;J<N;J++)for(int I=0;I<N;I++){
+                int A=Grid.V(FVector(Knot((I-112)/112.f)-2,Knot((J-112)/112.f),0),FLinearColor::White);
+                if(I && J)Grid.Quad(A-N-1,A-N,A,A-1);
+            }
+            Grid.Apply(Target);
+        }
+        Touches.RemoveAll([this](FVector3f V){return Time-V.Z>3;});
+        const float T=Time;
+        FlowUV.SetNumZeroed(Grid.P.Num());
+        FoamUV.SetNumZeroed(Grid.P.Num());
+        for(int K=0;K<Grid.P.Num();++K){
+            auto& Point=Grid.P[K];
+            float X=Point.X*.01f,Y=Point.Y*.01f;
+            float Z=.009f*sinf(4.3f*X+Y*2.7f+3*T)+.007f*sinf(Y*5.67f+X*2.32f-4.4f*T);
+            if(Id==1||Id==2)Z+=Current.Sample(X,Y,T,FlowUV[K],FoamUV[K]);
+            if(Id==3)Z+=.027f*sinf(X*1.32f-Y*1.62f+2.3f*T);
+            if(Id==4)Z=Scale*Ocean.Height(X,Y);
+            else Z*=Scale*Environment.RippleScale();
+            for(FVector3f Touch:Touches){
+                float Age=T-Touch.Z;
+                float D=FMath::Sqrt(FMath::Square(Touch.X-X)+FMath::Square(Touch.Y-Y));
+                float R=D-1.56f*Age;
+                Z+=.051f*cosf(19*R)*expf(-R*R*6-1.15f*Age);
+            }
+            Point.Z=Z*100;
+        }
+        // Central differences on a stretched grid. Interpolate the continuous
+        // gradient through UV0 so glints never reveal triangle diagonals.
+        for(int J=0;J<N;J++)for(int I=0;I<N;I++){
+            int A=J*N+I;
+            auto DX=Grid.P[A+(I<N-1)]-Grid.P[A-(I>0)];
+            auto DY=Grid.P[A+(J<N-1)*N]-Grid.P[A-(J>0)*N];
+            Grid.Tex[A]=FVector2D(-DX.Z/DX.X,-DY.Z/DY.Y);
+        }
+        Target->UpdateMeshSection_LinearColor(0,Grid.P,{},Grid.Tex,FlowUV,FoamUV,{},{},{},false);
+    }
+};
+
+AHydroLabMode::AHydroLabMode(){DefaultPawnClass=nullptr; HUDClass=nullptr;}
+AHydroLabStudy::AHydroLabStudy(){
+    PrimaryActorTick.bCanEverTick=true;
+    PrimaryActorTick.TickGroup=TG_PrePhysics;
+    SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Study")));
+    Camera=CreateDefaultSubobject<UCameraComponent>(TEXT("View"));
+    Camera->SetupAttachment(RootComponent);
+    Camera->bConstrainAspectRatio=false;
+    Camera->FieldOfView=80.f;
+    auto& PP=Camera->PostProcessSettings;
+    PP.bOverride_AutoExposureMethod=true;
+    PP.AutoExposureMethod=AEM_Manual;
+    PP.bOverride_AutoExposureApplyPhysicalCameraExposure=true;
+    PP.AutoExposureApplyPhysicalCameraExposure=false;
+    PP.bOverride_AutoExposureBias=true;
+    PP.AutoExposureBias=0;
+    PP.bOverride_BloomIntensity=true; PP.BloomIntensity=.21f;
+    PP.bOverride_VignetteIntensity=true; PP.VignetteIntensity=.22f;
+    auto Mesh=[this](const TCHAR* Name){
+        auto* M=CreateDefaultSubobject<UProceduralMeshComponent>(Name);
+        M->SetupAttachment(RootComponent);
+        M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        M->SetCastShadow(false);
+        return M;
+    };
+    Surface=Mesh(TEXT("Surface")); Shore=Mesh(TEXT("Shore"));
+    Motion=Mesh(TEXT("Motion")); Sky=Mesh(TEXT("Atmosphere"));
+    auto Capture=[this](const TCHAR* Name){
+        auto* C=CreateDefaultSubobject<USceneCaptureComponent2D>(Name);
+        C->SetupAttachment(RootComponent); C->CaptureSource=SCS_SceneColorHDR;
+        C->bCaptureEveryFrame=false; C->bCaptureOnMovement=false;
+        C->FOVAngle=80;
+        C->ShowFlags.SetFog(false);C->ShowFlags.SetAtmosphere(false);
+        C->ShowFlags.SetDynamicShadows(false);
+        return C;
+    };
+    Mirror=Capture(TEXT("Reflection"));Through=Capture(TEXT("Transmission"));
+}
+void AHydroLabStudy::BeginPlay(){
+    Super::BeginPlay();
+    Player=GetWorld()->GetFirstPlayerController();
+    if(!Player)return;
+    auto Material=[this](const TCHAR* Name){
+        auto* Base=LoadObject<UMaterialInterface>(nullptr,*FString::Printf(TEXT("/Game/Experiments/DreamHydroLab/M_HydroLab%s.M_HydroLab%s"),Name,Name));
+        return Base?UMaterialInstanceDynamic::Create(Base,this):nullptr;
+    };
+    WaterMat=Material(TEXT("Water"));BankMat=Material(TEXT("Bank"));SkyMat=Material(TEXT("Sky"));
+    CurtainMat=Material(TEXT("Curtain"));
+    if(!WaterMat||!BankMat||!SkyMat||!CurtainMat){UE_LOG(LogTemp,Error,TEXT("DreamHydroLab missing material"));return;}
+    Run=MakeShared<FHydroLabRuntime>();
+    auto& R=*Run;
+    auto RT=[this](int W,int H,bool UAV){
+        auto* A=NewObject<UTextureRenderTarget2D>(this,NAME_None,RF_Transient);
+        A->bSupportsUAV=UAV; A->AddressX=A->AddressY=TA_Clamp;
+        A->Filter=TF_Bilinear;A->ClearColor=FLinearColor::Transparent;
+        A->InitCustomFormat(W,H,PF_FloatRGBA,true);A->UpdateResourceImmediate(true);
+        return A;
+    };
+    Atlas=RT(128,384,true);
+    PlumeMap=RT(96,129,true);
+    WaterMat->SetTextureParameterValue(TEXT("Plume"),PlumeMap);
+    R.UsePlume=!FParse::Param(FCommandLine::Get(),TEXT("HydroNoPlume"));
+    for(auto* C:{Mirror.Get(),Through.Get()}){
+        C->TextureTarget=RT(1024,576,false);C->HideComponent(Surface);
+    }
+    Through->CaptureSource=SCS_SceneColorSceneDepth;
+    BankMat->SetTextureParameterValue(TEXT("WindField"),Atlas);
+    WaterMat->SetTextureParameterValue(TEXT("WindField"),Atlas);
+    WaterMat->SetTextureParameterValue(TEXT("ReflectionMap"),Mirror->TextureTarget);
+    WaterMat->SetTextureParameterValue(TEXT("BedMap"),Through->TextureTarget);
+    Shore->SetMaterial(0,BankMat);Motion->SetMaterial(0,BankMat);
+    Surface->SetMaterial(0,WaterMat);Sky->SetMaterial(0,SkyMat);
+    FHydroLabMesh Dome;
+    for(int I=0;I<8;I++)Dome.V(FVector(I&1?400:-400,I&2?400:-400,I&4?400:-400),FLinearColor::White);
+    Dome.Quad(0,1,3,2);Dome.Quad(4,5,7,6);Dome.Quad(0,1,5,4);
+    Dome.Quad(2,3,7,6);Dome.Quad(0,2,6,4);Dome.Quad(1,3,7,5);
+    Dome.Apply(Sky);
+    FString Error;
+    const bool Stream=bLowMemory || FParse::Param(FCommandLine::Get(),TEXT("HydroStream"));
+    if(!R.Wind.Open(Stream,Error)){
+        UE_LOG(LogTemp,Error,TEXT("DreamHydroLab wave field: %s"),*Error);
+        Run.Reset();
+        return;
+    }
+    R.UseWeather=bUseWorldWeather && !FParse::Param(FCommandLine::Get(),TEXT("HydroStill"));
+#if HYDROLAB_WITH_DDW
+    R.UseWeather=R.UseWeather && UDDWInterfaceSubsystem::Get(this)!=nullptr;
+#else
+    R.UseWeather=false;
+#endif
+    UE_LOG(LogTemp,Display,TEXT("DreamHydroLab wind=%s DDW=%d"),Stream?TEXT("stream"):TEXT("resident"),int(R.UseWeather));
+    IFileManager::Get().MakeDirectory(*(FPaths::ProjectSavedDir()/TEXT("Experiments/DreamHydroLab")),true);
+    R.QA=FParse::Param(FCommandLine::Get(),TEXT("HydroLabQA"));
+    R.Hidden=FParse::Param(FCommandLine::Get(),TEXT("HydroLabClean"));
+    if(FParse::Param(FCommandLine::Get(),TEXT("HydroLabFilm"))){
+        R.Hidden=true;R.Film=MakeUnique<FHydroLabFilm>();R.Film->Start();
+    }
+    int32 Initial=FirstStudy;
+    FParse::Value(FCommandLine::Get(),TEXT("HydroLabScene="),Initial);
+    Select(FMath::Clamp(Initial-1,0,5));
+    Player->bAutoManageActiveCameraTarget=false;
+    Player->SetViewTarget(this);
+    Player->SetShowMouseCursor(true);
+    Player->SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock));
+    Dock.Create(Player);
+    if(!R.QA&&!R.Film&&GetWorld()->GetGameViewport()){
+        R.PointerHandle=GetWorld()->GetGameViewport()->OnInputKey().AddWeakLambda(this,[this](const FInputKeyEventArgs& Event){
+            if(!Run||!Event.Viewport||Event.Key!=EKeys::LeftMouseButton)return;
+            if(Event.Event!=IE_Pressed&&Event.Event!=IE_Released&&Event.Event!=IE_DoubleClick)return;
+            FIntPoint Pixel;
+            Event.Viewport->GetMousePos(Pixel,true);
+            Run->PointerEvents.Add({FVector2D(Pixel.X,Pixel.Y),Event.Event!=IE_Released});
+        });
+    }
+}
+void AHydroLabStudy::EndPlay(const EEndPlayReason::Type Reason){
+    if(Run&&Run->PointerHandle.IsValid()&&GetWorld()->GetGameViewport()){
+        GetWorld()->GetGameViewport()->OnInputKey().Remove(Run->PointerHandle);
+    }
+    Dock.Destroy();
+    Run.Reset();
+    Super::EndPlay(Reason);
+}
+
+void AHydroLabStudy::Select(int Id){
+    static const FVector Eyes[]={{-6,0,.82},{-5,0,2.1},{-6,0,1.65},{-5,0,2.0},{-6,0,1.8},{-4,.5,2.9}};
+    static const FVector Looks[]={{4,0,-.25},{2,0,0},{3,0,1.1},{3,0,.6},{6,0,.4},{0,-.1,0}};
+    auto& R=*Run;
+    R.Plume.Reset();
+    R.Id=Id; R.Under=R.Low=R.Alternate=false; R.IceMM=16; R.Current.Setup(Id); R.FoamUV.Reset(); R.FlowUV.Reset();
+    Motion->SetMaterial(0,Id==2?CurtainMat.Get():BankMat.Get()); R.Time=0; R.Yaw=R.Pitch=0; R.Zoom=1; R.Scale=1; R.Touches.Reset();
+    R.Eye=Eyes[Id];R.Look=Looks[Id];
+    for(auto* M:{BankMat.Get(),SkyMat.Get(),WaterMat.Get()})M->SetScalarParameterValue(TEXT("Study"),Id);
+    FHydroLabMesh Land;
+    if(Id<3)LabRiver::Build(Id,Land);else LabMarine::Build(Id,Land);
+    Land.Apply(Shore);
+    for(auto& J:Jets)if(IsValid(J))J->DestroyComponent();
+    Jets.Reset();
+    if(Id==1||Id==2){
+        auto* FX=LoadObject<UNiagaraSystem>(nullptr,TEXT("/Game/Experiments/DreamHydroLab/NS_HydroLabMist.NS_HydroLabMist"));
+        for(int I=0;I<(Id==2?12:3);I++){
+            static const FVector Splash[]={{-2.12,.68,.05},{-.48,-.79,.04},{2.54,.59,.07}};
+            FVector At=Id==2?FVector(1.86,-3.65+I*.66,.03):Splash[I];
+            if(FX)if(auto* J=UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(),FX,At*100,FRotator::ZeroRotator,FVector::OneVector,false,true,ENCPoolMethod::None,false)){
+                Jets.Add(J);J->SetPaused(R.Paused);
+            }
+        }
+    }
+    UE_LOG(LogTemp,Display,TEXT("DreamHydroLab scene %d: %d vertices, %d jets"),Id+1,Land.P.Num(),Jets.Num());
+}
+void AHydroLabStudy::Refresh(){
+    auto& R=*Run;
+    CurtainMat->SetScalarParameterValue(TEXT("Phase"),R.Time);
+#if HYDROLAB_WITH_DDW
+    if(R.UseWeather && !R.Paused){
+        if(const auto* Env=UDDWInterfaceSubsystem::Get(this)){
+            const FVector Location=GetActorLocation();
+            const FVector V=Env->SampleWind(Location).Velocity;
+            R.Environment.Wind=FVector2D(V.X,V.Y)*.01;
+            R.Environment.Rain=Env->SampleWeather(Location).RainHere;
+        }
+    }
+#endif
+    FString Error;
+    if(!R.Wind.Update(R.Time,Atlas,Error)){
+        UE_LOG(LogTemp,Error,TEXT("DreamHydroLab wind update: %s"),*Error);
+        Run.Reset();
+        return;
+    }
+    R.Displace(Surface);
+    if(R.Id==2 && R.UsePlume && !R.Plume.Step(R.Current,PlumeMap,Error)){
+        UE_LOG(LogTemp,Error,TEXT("DreamHydroLab plume: %s"),*Error);
+        R.UsePlume=false;
+    }
+    R.Moving.Reset();
+    if(R.Id<3)LabRiver::Animate(R.Id,R.Time,R.Moving);else LabMarine::Animate(R.Id,R.Time,R.Moving,R.IceMM,R.Ocean,R.Scale);
+    R.Moving.Apply(Motion);
+    for(auto* M:{BankMat.Get(),SkyMat.Get(),WaterMat.Get()})M->SetScalarParameterValue(TEXT("Phase"),R.Time);
+    WaterMat->SetScalarParameterValue(TEXT("Amplitude"),R.Scale*R.Environment.RippleScale());
+    static const FVector AltEye[]={{-2.7,-2.1,.56},{-4.18,.21,1.28},{-4.7,-2.8,1.04},{-.74,-.15,5.4},{-6,0,1.22},{-3.35,-1.25,2.45}};
+    static const FVector AltLook[]={{1,-3.65,-.33},{.1,-.3,.15},{2,.26,.84},{3.78,1.34,0},{5,0,.15},{.31,.08,.03}};
+    const FVector Origin=R.Alternate?AltEye[R.Id]:R.Eye;
+    const FVector Target=R.Alternate?AltLook[R.Id]:R.Look;
+    auto Rot=(Target-Origin).Rotation();
+    Rot.Yaw+=R.Yaw;
+    Rot.Pitch=FMath::Clamp(Rot.Pitch+R.Pitch,-77.,-2.);
+    FVector Eye=Target-Rot.Vector()*(FVector::Distance(Target,Origin)*R.Zoom);
+    Eye.Z=FMath::Max(Eye.Z,R.Id==4?1.16:.22);
+    if(R.Low)Eye.Z=.135;
+    Rot=(Target-Eye).Rotation();
+    if(R.Under){
+        Eye=FVector(-1.00+R.Pitch*.012,-2.68+R.Yaw*.009,-FMath::Clamp(R.Zoom*.53,.25,.62));
+        Rot=FRotator(90,0,0);
+    }
+    Camera->FieldOfView=R.Under?141.f:80.f;
+    Mirror->FOVAngle=Camera->FieldOfView;
+    Through->FOVAngle=R.Under?162.f:80.f;
+    WaterMat->SetScalarParameterValue(TEXT("Submerged"),R.Under?1.f:0.f);
+    Camera->SetWorldLocationAndRotation(Eye*100,Rot);
+    Through->SetWorldLocationAndRotation(Eye*100,Rot);
+    Rot.Pitch*=-1; Eye.Z*=-1;
+    Mirror->SetWorldLocationAndRotation(Eye*100,Rot);
+    int W=0,H=0;Player->GetViewportSize(W,H);
+    WaterMat->SetScalarParameterValue(TEXT("AspectRatio"),H>0?float(W)/H:1.7778f);
+    for(auto* C:{Mirror.Get(),Through.Get()}){
+        if(C==Through&&R.Id==4)continue;
+        int Desired=H>0&&W>0?FMath::Clamp(FMath::RoundToInt(1024.f*H/W),256,2048):576;
+        if(C->TextureTarget->SizeY!=Desired)C->TextureTarget->ResizeTarget(1024,Desired);
+        C->CaptureSceneDeferred();
+    }
+    Dock.Update(R.Id,R.Paused,R.Hidden,R.Scale,R.IceMM);
+}
+void AHydroLabStudy::Act(int Button){
+    auto& R=*Run;
+    if(Button>=0&&Button<6)Select(Button);
+    if(Button==6){R.Paused=!R.Paused;for(auto& J:Jets)if(IsValid(J))J->SetPaused(R.Paused);}
+    if(Button==7)Select(R.Id);
+    if(Button==8||Button==9)R.Scale=FMath::Clamp(R.Scale+(Button==8?-.25f:.25f),.25f,2.f);
+    if(Button==13){R.Under=R.Low=false;R.Alternate=!R.Alternate;R.Yaw=R.Pitch=0;R.Zoom=1;}
+    if(Button==14&&R.Id==5){R.IceMM=R.IceMM==16?22:(R.IceMM==22?28:16);R.Time=0;R.Touches.Reset();}
+    if(Button==10)R.Hidden=!R.Hidden;
+    if(Button==11&&R.Id==0){R.Low=false;R.Under=!R.Under;}
+    if(Button==12&&R.Id==0){R.Under=false;R.Low=!R.Low;}
+}
+void AHydroLabStudy::Controls(){
+    auto& R=*Run;
+    static const FKey Keys[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::SpaceBar,EKeys::R,EKeys::LeftBracket,EKeys::RightBracket,EKeys::H,EKeys::D,EKeys::X,EKeys::V,EKeys::I};
+    for(int I=0;I<15;I++)if(Player->WasInputKeyJustPressed(Keys[I]))Act(I);
+    if(Player->WasInputKeyJustPressed(EKeys::MouseScrollUp))R.Zoom=FMath::Max(.43f,R.Zoom*.9f);
+    if(Player->WasInputKeyJustPressed(EKeys::MouseScrollDown))R.Zoom=FMath::Min(1.4f,R.Zoom/.9f);
+    // Consume both edges, including short drags completed between two game ticks.
+    auto Move=[&](FVector2D Cursor){
+        if((Cursor-R.Start).SizeSquared()>16)R.Travel=true;
+        if(R.Travel){
+            const float Limit=R.Id==1?21.f:(R.Id==2?25.f:(R.Id==0?35.f:72.f));
+            R.Yaw=FMath::Clamp(float(R.Yaw-(Cursor.X-R.Last.X)*.15),-Limit,Limit);
+            R.Pitch=FMath::Clamp(float(R.Pitch-(Cursor.Y-R.Last.Y)*.12),-48.f,28.f);
+        }
+        R.Last=Cursor;
+    };
+    for(const auto& Event:R.PointerEvents){
+        const auto Cursor=Event.Position;
+        if(Event.Down){
+            int W,H;Player->GetViewportSize(W,H);
+            const int Hit=Dock.Hit(Cursor.X,Cursor.Y,W,H);
+            R.Dragging=Hit<0;
+            if(R.Dragging){R.Travel=false;R.Last=R.Start=Cursor;}
+            else if(Hit<11)Act(Hit);
+        }else if(R.Dragging){
+            R.Dragging=false;
+            Move(Cursor);
+            FVector A,B;
+            if(R.Travel){
+                UE_LOG(LogTemp,Verbose,TEXT("DreamHydroLab orbit %.2f %.2f"),R.Yaw,R.Pitch);
+            }else if(Player->DeprojectScreenPositionToWorld(Cursor.X,Cursor.Y,A,B)&&B.Z<-.01){
+                auto Point=(A-B*(A.Z/B.Z))*.01;
+                if(R.Touches.Num()>7)R.Touches.RemoveAt(0);
+                R.Touches.Emplace(Point.X,Point.Y,R.Time);
+            }
+        }
+    }
+    R.PointerEvents.Reset();
+    float X,Y;
+    if(R.Dragging&&Player->GetMousePosition(X,Y))Move(FVector2D(X,Y));
+}
+void AHydroLabStudy::Tick(float Dt){
+    Super::Tick(Dt);
+    if(!Run||!IsValid(Player))return;
+    auto& R=*Run;
+    if(R.Film){
+        int F=R.Frame++-80;
+        Dt=1.f/30.f;
+        if(F>=0){
+            const int Shot=F/126, I=F%126;
+            if(Shot==6){ R.Film->Finish();FPlatformMisc::RequestExit(false);return; }
+            if(I==0)Select(Shot);
+            float U=FMath::Clamp((I-6.f)/119.f,0.f,1.f);
+            R.Zoom=1.025f-.11f*U;
+            R.Yaw=(U-.5f)*(Shot==3?12.f:5.f);
+            if(Shot==3&&I==58)Act(13);
+            if(Shot==0&&I==91)Act(11);
+            if(Shot==2&&I==72)Act(13);
+            if(Shot==0&&I==33)R.Touches.Emplace(-3.5f,-.45f,R.Time);
+            if(I>=6)FScreenshotRequest::RequestScreenshot(false);
+        }
+    }else if(R.QA){
+        int F=R.Frame++;
+        if(F==12&&!R.Hidden){
+            int W,H;Player->GetViewportSize(W,H);
+            if(W==1280&&H==720){
+                constexpr int X[]={422,535,648,761,874,989,1002,828,630,733,915};
+                for(int I=0;I<11;I++){
+                    const int Hit=Dock.Hit(X[I],I<6?619:675,W,H);
+                    if(Hit!=I){UE_LOG(LogTemp,Error,TEXT("DreamHydroLab hit mismatch %d vs %d"),Hit,I);}
+                }
+            }
+        }
+        if(F==15)Act(9);
+        if(F==16)Act(8);
+        if(F==17||F==22)Act(6);
+        if(F==18){ensure(R.Paused&&R.Scale==1);}
+        if(F==24||F==40)Act(10);
+        if(F==41)Act(7);
+        if(F==43)Act(11);
+        if(F==61)Act(12);
+        if(F==57||F==74){
+            FString Shot=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Experiments/DreamHydroLab/Lake%d.png"),F));
+            FScreenshotRequest::RequestScreenshot(Shot,false,false);
+        }
+        if(F==23)R.Touches.Emplace(-3,0,R.Time);
+        if(F>=80){
+            int Step=(F-80)/42,Local=(F-80)%42;
+            if(Step>=6){
+                if(Step>=9){UE_LOG(LogTemp,Display,TEXT("DreamHydroLab QA finished")); FPlatformMisc::RequestExit(false);return;}
+                if(Local==0){
+                    if(Step==6)Act(5);else Act(14);
+                    R.Time=1.74f;
+                }
+                if(Local==18){
+                    const FString Shot=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/FString::Printf(
+                        TEXT("Experiments/DreamHydroLab/Ice%d.png"),int(R.IceMM)));
+                    FScreenshotRequest::RequestScreenshot(Shot,false,false);
+                }
+            }else{
+            if(Local==0){Act(Step);R.Time=Step==5?1.04f:1.f;}
+            if(Local==27)Act(13);
+            if(Local==19||Local==37){
+                const FString Name=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Experiments/DreamHydroLab/Study%d_%d.png"),Step+1,Local));
+                FScreenshotRequest::RequestScreenshot(Name,Local==19,false);
+            }
+            }
+        }
+        Dt=1.f/30;
+    }else Controls();
+    if(!R.Paused)R.Time+=FMath::Min(Dt,.08f);
+    Refresh();
+}
