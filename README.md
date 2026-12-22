@@ -9,6 +9,9 @@ Unreal Engine 5.8 water simulation library. Enable the plugin and add DreamHydro
 | HydroWaterfall.h | Sample the approach, lip, sheet, flight and time-dependent impact of a spillway. |
 | HydroOcean.h | Update the seeded directional spectrum once per frame and share its elevation between rendering and buoyancy. |
 | HydroIceEdge.h | Evaluate a scripted visual fracture response. Unsuitable for safety or load estimates. |
+| HydroCoast.h | Evaluate a beach profile, incoming bore, backwash, and a folding wave cross-section in material coordinates. |
+| HydroWake.h | Reconstruct bow waves and propeller foam from a sampled trajectory. The history function takes absolute seconds and returns position and velocity. |
+| HydroPolar.h | Evaluate an impact wave, seasonal freeze and melt fractions, and swell attenuation under ice. |
 | HydroEnvironment.h | Map horizontal wind and local rain to a bounded visual ripple multiplier. |
 
 ## Optional GPU programs
