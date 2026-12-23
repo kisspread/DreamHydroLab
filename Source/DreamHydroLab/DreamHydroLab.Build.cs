@@ -19,7 +19,7 @@ public class DreamHydroLab : ModuleRules
             "Source", "DreamSFXRuntime", "Public", "DreamSFXField.h");
         bool HasSoundField = File.Exists(FieldHeader);
         PrivateDefinitions.Add("HYDROLAB_WITH_SFX=" + (HasSoundField ? "1" : "0"));
-        if (HasSoundField) PrivateDependencyModuleNames.Add("DreamSFXRuntime");
+        if (HasSoundField) PrivateDependencyModuleNames.AddRange(new[] { "DreamSFXRuntime", "DreamSFXCore" });
 
         // The upstream release branch predates the environment interface.
         string Interface = Path.Combine(EngineDirectory, "Plugins", "Marketplace", "DreamDynamicWorld",

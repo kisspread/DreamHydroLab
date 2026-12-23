@@ -1,0 +1,480 @@
+#include "HydroLabSound.h"
+#include "HydroLabStudy.h"
+
+#if HYDROLAB_WITH_SFX
+#include "Audio.h"
+#include "AudioDevice.h"
+#include "Camera/CameraComponent.h"
+#include "Components/AudioComponent.h"
+#include "DreamSFXField.h"
+#include "DreamSFXGraphAsset.h"
+#include "DreamSFXGraphInstance.h"
+#include "DreamSFXLive.h"
+#include "Engine/World.h"
+#include "HydroCoast.h"
+#include "Misc/App.h"
+#include "Misc/FileHelper.h"
+#include "Sound/SoundBase.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Misc/AutomationTest.h"
+
+namespace HydroMix
+{
+    constexpr int Rate=48000;
+    constexpr int Frames=Rate/30;
+    constexpr int Layers=3;
+    const TCHAR* const Graphs[Layers]={TEXT("hydro.coastline"),TEXT("hydro.runnels"),TEXT("hydro.shelf")};
+
+    float Unit(float X){return FMath::Clamp(X,0.f,1.f);}
+    float Pan(FVector ToSource,FVector Right){
+        return FMath::Clamp(float(ToSource.Dot(Right)/FMath::Max(1.,ToSource.Size())),-.88f,.88f);
+    }
+
+    struct FMix
+    {
+        float Body=0,Current=0,Foam=0,Wash=0,Hit=0,Brook=0,Motor=0,Bubble=0,Ripple=0;
+        float Frost=0,Strain=0,Crack=0,Wind=0,Canopy=0,WaterPan=0,HitPan=0,Depth=0,Level=0;
+        void Values(int Layer,TArray<FDreamSFXValue>& Out) const
+        {
+            Out.Reset(8);
+            auto Add=[&](const TCHAR* Name,float V){ Out.Add(FDreamSFXValue{FName(Name),V}); };
+            Add(TEXT("level"),Level);Add(TEXT("depth"),Depth);
+            if(Layer==0){
+                Add(TEXT("body"),Body);Add(TEXT("current"),Current);Add(TEXT("foam"),Foam);
+                Add(TEXT("wash"),Wash);Add(TEXT("hit"),Hit);Add(TEXT("panWater"),WaterPan);
+            }else if(Layer==1){
+                Add(TEXT("brook"),Brook);Add(TEXT("motor"),Motor);Add(TEXT("bubble"),Bubble);
+                Add(TEXT("ripple"),Ripple);Add(TEXT("panHit"),HitPan);Add(TEXT("panWater"),WaterPan);
+            }else{
+                Add(TEXT("frost"),Frost);Add(TEXT("strain"),Strain);Add(TEXT("crack"),Crack);
+                Add(TEXT("wind"),Wind);Add(TEXT("canopy"),Canopy);Add(TEXT("panHit"),HitPan);
+            }
+        }
+    };
+
+    // Keep sparse events alive long enough for the audio thread to observe them.
+    // Integrate energy over the observation window, independent of the render rate.
+    struct FResponse
+    {
+        float Strike=0,Fracture=0,Tap=0,EventPan=0,Surge=0,Previous=0,Gate=0;
+        int Scene=INDEX_NONE;
+        FMix Sample(const FHydroAcousticFrame& F,TConstArrayView<FDreamSFXZone> Zones,FVector Right)
+        {
+            FMix M;
+            if(!F.IsActive() || F.Study<0 || F.Study>=12){*this=FResponse();return M;}
+            if(Scene!=F.Study){*this=FResponse();Scene=F.Study;}
+            const float T=F.Time,Dt=F.WindowSeconds;
+            Gate=Unit(Gate+Dt*6.f);
+            Strike*=expf(-Dt*12.f);
+            Fracture*=expf(-Dt*32.f);
+            Tap*=expf(-Dt*19.f);
+            float Weight=0,Side=0,Proximity=0;
+            for(const auto& Zone:Zones){
+                const auto& E=Zone.Signal;
+                const float W=sqrtf(FMath::Max(0.f,Zone.AudiblePower));
+                const float Azimuth=Pan(E.Position*.01-F.ListenerM,Right);
+                Side+=Azimuth*W; Weight+=W;
+                if(E.Kind==TEXT("Propeller") || E.Kind==TEXT("Breaker") || E.Kind==TEXT("Plunge"))
+                    Proximity=FMath::Max(Proximity,float(1./(1.+.011*(E.Position*.01-F.ListenerM).SizeSquared())));
+            }
+            M.WaterPan=Weight>0?Side/Weight:0;
+            // Contact sounds should not disappear when a loud emitter wins the zone budget.
+            float Returns=0;
+            for(const auto& S:F.Sources){
+                const auto Delta=S.PositionM-F.ListenerM;
+                const float Near=float(1./(1.+.015*Delta.SizeSquared()));
+                if(S.Kind==TEXT("Ripple")){
+                    Tap=.41f+.52f*Near;
+                    EventPan=Pan(Delta,Right);
+                }else if(S.Kind==TEXT("IceCrack") || S.Kind==TEXT("IceRelease") || S.Kind==TEXT("Calving")){
+                    const bool Glacier=S.Kind==TEXT("Calving");
+                    Fracture=(S.Kind==TEXT("IceRelease")?.42f:.96f)*sqrtf(Near);
+                    Strike=Glacier?.92f:(S.Kind==TEXT("IceRelease")?.51f:.19f);
+                    EventPan=Pan(Delta,Right);
+                }else if(S.Kind==TEXT("SprayReturn")){
+                    Returns=Unit(sqrtf(S.EnergyJ/(Dt*46.f)));
+                }
+            }
+
+            const float V=Unit(F.FlowMS*.53f),A=Unit(F.AerationProxy*2.7f);
+            const float Tall=Unit(F.CrestM*1.2f),Swell=Unit(F.HeightRmsM*2.6f);
+            const float NearSurface=1.f/(1.f+.23f*FMath::Abs(F.DepthM));
+            const float Wave=.5f+.5f*sinf(2.16f*T+.42f*sinf(T*.77f));
+            const float Lapping=.5f+.5f*sinf(3.34f*T+.72f*cosf(1.25f*T));
+            float Front=0;
+            M.Level=.76f*Gate;
+            M.Depth=F.Immersion;
+            switch(Scene){
+            case 0: // Still water, short, isolated laps under the lilies.
+                M.Body=.085f+.13f*Wave; M.Brook=.04f+.13f*Lapping*Lapping;
+                M.Foam=.018f+.023f*Lapping; M.Wind=.15f; M.Canopy=.22f;
+                M.Bubble=.028f+.07f*Wave*Wave; M.Wash=.11f*Lapping*NearSurface;
+                break;
+            case 1: // Shallow, bright channels wrapping around the stones.
+                M.Body=.18f+.27f*V; M.Current=.28f+.37f*V;
+                M.Brook=.28f+.51f*A; M.Foam=.16f+.38f*A; M.Bubble=.28f+.54f*A;
+                M.Wash=.09f+.15f*Lapping; M.Wind=.11f; M.Canopy=.12f;
+                break;
+            case 2:{
+                const float Power=Unit(sqrtf(F.PlungeWatts/105000.f))*(.57f+.43f*Proximity);
+                M.Body=.18f+.69f*Power; M.Current=.16f+.77f*Power;
+                M.Foam=.29f+.54f*Power+.13f*Returns; M.Wash=.22f*Power;
+                M.Bubble=.17f+.46f*Returns; M.Brook=.21f+.19f*V;
+                M.Hit=.085f*Returns; M.Wind=.08f;
+                break;
+            }
+            case 3: // Coral shallows, short irregular bubbly backwash.
+                M.Body=.12f+.18f*Wave; M.Wash=.11f+.19f*Wave;
+                M.Foam=.045f+.095f*Lapping; M.Wind=.17f; M.Canopy=.105f;
+                M.Bubble=.09f+.14f*Lapping; M.Brook=.09f+.07f*Wave;
+                break;
+            case 4:
+                M.Body=.32f+.46f*Swell; M.Current=.14f+.16f*Tall;
+                M.Wind=.54f; M.Foam=.08f+.17f*Swell;
+                Front=Unit((.58f*Tall+.42f*Wave-.39f)*1.35f);
+                M.Wash=.33f*Front; M.Bubble=.05f+.15f*Front;
+                break;
+            case 5:
+                M.Body=.085f; M.Wind=.24f; M.Frost=.84f;
+                M.Strain=Unit(F.IceLoad)*.87f; M.Bubble=.06f+.25f*Strike;
+                M.Wash=.065f*Lapping+.3f*Strike;
+                break;
+            case 6:{
+                // Use the same phase and profile as the rendered front, at three shore stations.
+                float Curl=0,Drain=0;
+                for(float X : {-1.5f,0.f,1.5f}){
+                    const auto Reach=DreamHydro::Coast::Swash(X,.028f*X*X,T+.83f);
+                    Curl+=Reach.Roller/3.f;
+                    Drain+=Unit(float(-Reach.Velocity.Y))/3.f;
+                }
+                Front=Unit(Curl+.48f*V);
+                M.Body=.15f+.41f*Front; M.Wash=.07f+.55f*V+.26f*Drain;
+                M.Foam=.07f+.45f*Front+.27f*Drain; M.Brook=.105f*Drain;
+                M.Bubble=.084f+.33f*Front; M.Wind=.165f;
+                break;
+            }
+            case 7:
+                Front=Unit(F.Breaking*(.66f+.34f*Proximity));
+                M.Body=.32f+.6f*Front; M.Current=.24f+.51f*Front;
+                M.Foam=.23f+.67f*Front; M.Wash=.13f+.43f*Front;
+                M.Bubble=.13f+.31f*Front; M.Wind=.18f;
+                break;
+            case 8:
+                M.Motor=Unit(F.HullSpeedMS/4.4f)*(.51f+.49f*Proximity);
+                M.Body=.14f+.24f*M.Motor; M.Current=.2f*M.Motor;
+                M.Wash=.063f+.28f*M.Motor; M.Foam=.29f*M.Motor;
+                M.Bubble=.09f+.54f*M.Motor; M.Wind=.2f;
+                break;
+            case 9:
+                M.Wind=.13f; M.Canopy=.74f; M.Body=.071f+.14f*Wave;
+                M.Brook=.12f+.31f*V+.08f*Lapping; M.Bubble=.19f+.34f*A;
+                M.Wash=.05f+.075f*Wave; M.Foam=.04f+.08f*V;
+                break;
+            case 10:{
+                const float Age=FMath::Fmod(T,12.f)-1.72f;
+                const float Collapse=Age<0?0.f:expf(-Age*.87f);
+                M.Frost=.73f; M.Strain=.14f+.38f*Unit(1.f-FMath::Abs(Age+.13f)*1.45f);
+                M.Body=.18f+.75f*Collapse; M.Wind=.31f;
+                M.Wash=.08f+.74f*Collapse; M.Foam=.07f+.68f*Collapse;
+                M.Current=.53f*Collapse; M.Bubble=.05f+.38f*Collapse;
+                break;
+            }
+            case 11:
+                M.Wind=.39f; M.Frost=.94f; M.Strain=.31f*Wave*Wave+.17f*F.Frozen;
+                M.Body=.18f+.15f*Wave; M.Wash=.17f*Lapping*(1-.79f*F.Frozen);
+                M.Bubble=.05f*(1-F.Frozen); M.Foam=.05f;
+                break;
+            }
+            // Separate the quick leading edge from the slower trailing foam.
+            Surge=FMath::Max(Front,Surge*expf(-Dt*1.65f));
+            M.Hit=Unit(M.Hit+Strike+.135f*Front+.20f*Unit((Front-Previous)/Dt*.42f)*Front+.17f*Tap);
+            Previous=Front;
+            M.Foam=Unit(M.Foam+.116f*Surge);
+            M.Bubble=Unit(M.Bubble+.17f*F.Immersion);
+            M.Ripple=Tap;
+            M.Crack=Fracture;
+            M.HitPan=(Tap+Strike+Fracture>.025f)?EventPan:M.WaterPan;
+            if(Tap+Strike>.08f)M.WaterPan=EventPan;
+            M.Level*=.72f+.24f*NearSurface;
+            return M;
+        }
+    };
+}
+
+
+namespace HydroMix
+{
+    static FString AudioDir()
+    {
+        return FPaths::ProjectSavedDir()/TEXT("Experiments/DreamHydroLab/Sound");
+    }
+
+    static void Save(const TCHAR* Name,TConstArrayView<float> Samples,int Channels,int Hz)
+    {
+        if(Samples.IsEmpty() || Channels<=0 || Hz<=0){
+            UE_LOG(LogTemp,Error,TEXT("DreamHydroLab invalid recording %s"),Name);
+            return;
+        }
+        TArray<int16> PCM;
+        PCM.Reserve(Samples.Num());
+        float Peak=0;
+        double Energy=0;
+        int Clips=0;
+        for(float V:Samples){
+            if(!FMath::IsFinite(V)){++Clips;V=0;}
+            Peak=FMath::Max(Peak,FMath::Abs(V));
+            Energy+=double(V)*V;
+            Clips+=FMath::Abs(V)>=1;
+            PCM.Add(int16(FMath::Clamp(V,-1.f,1.f)*32767.f));
+        }
+        TArray<uint8> Wav;
+        SerializeWaveFile(Wav,reinterpret_cast<const uint8*>(PCM.GetData()),PCM.Num()*sizeof(int16),Channels,Hz);
+        IFileManager::Get().MakeDirectory(*AudioDir(),true);
+        if(!FFileHelper::SaveArrayToFile(Wav,*(AudioDir()/Name)) || Clips || Peak<.0001f)
+            UE_LOG(LogTemp,Error,TEXT("DreamHydroLab invalid mix %s peak=%f clipped=%d"),Name,Peak,Clips);
+        UE_LOG(LogTemp,Display,TEXT("HydroMix file=%s frames=%d channels=%d rate=%d peak=%.5f rms=%.6f clipped=%d"),
+            Name,PCM.Num()/Channels,Channels,Hz,Peak,FMath::Sqrt(Energy/PCM.Num()),Clips);
+    }
+}
+
+struct FHydroLabSound::FImpl
+{
+    TWeakObjectPtr<AHydroLabStudy> Owner;
+    TWeakObjectPtr<UCameraComponent> Camera;
+    FDelegateHandle Binding;
+    HydroMix::FResponse Response;
+    HydroMix::FMix Mix;
+    TStrongObjectPtr<UAudioComponent> Voices[HydroMix::Layers];
+    DreamSFX::V2::FGraphInstance Print[HydroMix::Layers];
+    TArray<FDreamSFXValue> Controls;
+    TArray<float> Track;
+    TArray<float> Scratch;
+    bool Film=false,Muted=false,Recording=false,Failed=false;
+    float PreviousDepth=0;
+    int LastScene=INDEX_NONE;
+
+    ~FImpl()
+    {
+        if(Owner.IsValid()){
+            Owner->OnAcoustics.OnZones.Remove(Binding);
+            if(Recording && Owner->GetWorld() && Owner->GetWorld()->GetAudioDevice().IsValid()){
+                float Channels=0,Hz=0;
+                Owner->GetWorld()->GetAudioDevice()->StopRecording(nullptr,Channels,Hz);
+            }
+        }
+        for(auto& Voice:Voices){
+            if(IsValid(Voice.Get())){
+                Voice->Stop();
+                Voice->DestroyComponent();
+            }
+        }
+    }
+
+    void Fault(const FString& Error)
+    {
+        if(Failed)return;
+        Failed=true;
+        UE_LOG(LogTemp,Error,TEXT("DreamHydroLab sound: %s"),*Error);
+        for(auto& Voice:Voices) if(IsValid(Voice.Get())) Voice->FadeOut(.035f,0);
+    }
+
+    void Apply()
+    {
+        if(Failed) return;
+        auto State=Mix;
+        if(Muted) State.Level=0;
+        for(int I=0;I<HydroMix::Layers;++I){
+            State.Values(I,Controls);
+            if(Film){
+                for(const auto& Value:Controls){
+                    if(!Print[I].SetInput(Value.Name,Value.Value)){
+                        Fault(TEXT("Unknown print control ")+Value.Name.ToString());
+                        return;
+                    }
+                }
+            }else{
+                FString Error;
+                auto* Voice=Voices[I].Get();
+                if(!IsValid(Voice))return;
+                const bool Start=!Voice->IsPlaying() && State.Level>0;
+                if(!UDreamSFXLive::Drive(Voice,Controls,Error,Start?FName(TEXT("idle")):NAME_None,Start)){
+                    Fault(Error);
+                    return;
+                }
+            }
+        }
+    }
+
+    void Receive(const FHydroAcousticFrame& Frame,const TArray<FDreamSFXZone>& Zones)
+    {
+        if(!Camera.IsValid() || Failed)return;
+        Mix=Response.Sample(Frame,Zones,Camera->GetRightVector());
+        Apply();
+        if(Recording && (Mix.Ripple>.3f || Mix.Crack>.1f || FMath::Abs(PreviousDepth-Mix.Depth)>.15f)){
+            UE_LOG(LogTemp,Display,TEXT("HydroProbe contact scene=%d drop=%.4f ice=%.4f depth=%.4f"),Frame.Study+1,Mix.Ripple,Mix.Crack,Mix.Depth);
+            PreviousDepth=Mix.Depth;
+        }
+        if(Frame.Study!=LastScene){
+            LastScene=Frame.Study;
+            if(Frame.IsActive()){
+                int Active=0;
+                for(auto& V:Voices) if(IsValid(V.Get()) && V->IsPlaying())++Active;
+                UE_LOG(LogTemp,Display,TEXT("HydroMix scene=%d stream=%s playing=%d zones=%d"),
+                    Frame.Study+1,Film?TEXT("film"):TEXT("device"),Active,Zones.Num());
+            }
+        }
+    }
+
+    void Write(int Frame,int Length)
+    {
+        if(!Film || Failed || Frame<0 || Frame>=Length)return;
+        // The viewport may render slower than real time. Clock the same three
+        // graphs with the exact controls of this image and 1/30 s of stereo PCM.
+        constexpr int N=HydroMix::Frames;
+        const int Start=Track.AddZeroed(2*N);
+        for(int I=0;I<HydroMix::Layers;++I){
+            if(Print[I].Render(Scratch.GetData(),N)!=N || Print[I].HasRenderError()){
+                Fault(TEXT("Failed to render stereo frames"));
+                return;
+            }
+            for(int J=0;J<2*N;++J)Track[Start+J]+=Scratch[J];
+        }
+        for(int J=0;J<N;++J){
+            const int Distance=FMath::Min(Frame*N+J,(Length-Frame)*N-J-1);
+            const float Envelope=FMath::SmoothStep(0.f,.025f*HydroMix::Rate,float(Distance));
+            Track[Start+2*J]*=Envelope;
+            Track[Start+2*J+1]*=Envelope;
+        }
+    }
+};
+
+void FHydroLabSound::Open(AHydroLabStudy& Study,UCameraComponent& View,bool Film,bool Record)
+{
+    auto* World=Study.GetWorld();
+    if(!World || !World->IsGameWorld() || World->GetNetMode()==NM_DedicatedServer ||
+        FParse::Param(FCommandLine::Get(),TEXT("HydroNoAudio")))return;
+    if(!Film && (!FApp::CanEverRenderAudio() || !World->AllowAudioPlayback() || !World->GetAudioDevice().IsValid())){
+        if(Record) UE_LOG(LogTemp,Error,TEXT("DreamHydroLab sound test requires an audio device"));
+        return;
+    }
+    Impl=MakeUnique<FImpl>();
+    auto& S=*Impl;
+    S.Owner=&Study;
+    S.Camera=&View;
+    S.Film=Film;
+    S.Muted=FParse::Param(FCommandLine::Get(),TEXT("HydroMute"));
+    for(int I=0;I<HydroMix::Layers;++I){
+        const FString Path=DreamSFX::V2::GraphPackageName(FName(HydroMix::Graphs[I]));
+        auto* Sound=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
+        const auto* Asset=Sound?FindObjectFast<UDreamSFXGraphAsset>(Sound,TEXT("DreamSFXGraph")):nullptr;
+        if(!Asset || !Asset->GetGraph()){S.Fault(TEXT("Missing graph ")+Path);return;}
+        if(Film){
+            FString Error;
+            if(!S.Print[I].Prepare(Asset->GetGraph(),HydroMix::Rate,Error) || !S.Print[I].SetState(TEXT("idle"))){
+                S.Fault(TEXT("Print setup: ")+Error);
+                return;
+            }
+        }else{
+            Sound->InitResources();
+            auto* Voice=NewObject<UAudioComponent>(&Study,NAME_None,RF_Transient);
+            S.Voices[I].Reset(Voice);
+            Voice->bAutoActivate=false;
+            Voice->bAllowSpatialization=false;
+            Voice->bStopWhenOwnerDestroyed=true;
+            Voice->SetSound(Sound);
+            Voice->RegisterComponent();
+        }
+    }
+    if(Film) S.Scratch.SetNumUninitialized(2*HydroMix::Frames);
+    S.Binding=Study.OnAcoustics.OnZones.AddRaw(&S,&FImpl::Receive);
+}
+void FHydroLabSound::StartCapture()
+{
+    if(!Impl || Impl->Film || Impl->Failed || Impl->Recording || !Impl->Owner.IsValid())return;
+    auto Device=Impl->Owner->GetWorld()->GetAudioDevice();
+    if(Device.IsValid()){
+        Device->StartRecording(nullptr,48.f);
+        Impl->Recording=true;
+    }
+}
+void FHydroLabSound::Finish(bool Dive)
+{
+    if(!Impl)return;
+    if(Impl->Film && !Impl->Failed)
+        HydroMix::Save(Dive?TEXT("Transit.wav"):TEXT("DreamHydroLab.wav"),Impl->Track,2,HydroMix::Rate);
+    if(Impl->Recording && Impl->Owner.IsValid()){
+        float Channels=0,Hz=0;
+        auto Device=Impl->Owner->GetWorld()->GetAudioDevice();
+        if(Device.IsValid()){
+            const auto& PCM=Device->StopRecording(nullptr,Channels,Hz);
+            Impl->Recording=false;
+            HydroMix::Save(TEXT("Device.wav"),MakeArrayView(PCM.GetData(),PCM.Num()),int(Channels),int(Hz));
+        }
+    }
+}
+void FHydroLabSound::RenderFrame(int Frame,int Length){if(Impl) Impl->Write(Frame,Length);}
+void FHydroLabSound::Toggle(){if(Impl){Impl->Muted=!Impl->Muted;Impl->Apply();}}
+bool FHydroLabSound::Muted() const{return !Impl||Impl->Muted||Impl->Failed;}
+
+#else
+struct FHydroLabSound::FImpl {};
+void FHydroLabSound::StartCapture(){}
+void FHydroLabSound::Open(AHydroLabStudy&,UCameraComponent&,bool,bool){}
+void FHydroLabSound::Finish(bool){}
+void FHydroLabSound::RenderFrame(int,int){}
+void FHydroLabSound::Toggle(){}
+bool FHydroLabSound::Muted() const{return true;}
+#endif
+
+FHydroLabSound::FHydroLabSound()=default;
+FHydroLabSound::~FHydroLabSound()=default;
+
+#if HYDROLAB_WITH_SFX && WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHydroSoundTest,"DreamHydro.Lab.Sound",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FHydroSoundTest::RunTest(const FString&)
+{
+    using namespace HydroMix;
+    FHydroAcousticFrame F;
+    F.Study=0; F.WindowSeconds=.04f;
+    F.Add(TEXT("Ripple"),FVector(2,3,0),1,.6f,1,1);
+    FResponse L,R;
+    const auto A=L.Sample(F,{},FVector::RightVector);
+    const auto B=R.Sample(F,{},-FVector::RightVector);
+    TestTrue(TEXT("Orbit flips the sound of a contact"),A.HitPan>.5f && B.HitPan<-.5f);
+    TestTrue(TEXT("Contact is audible"),A.Ripple>.4f);
+    TestEqual(TEXT("A reset closes the gate"),L.Sample({}, {}, FVector::RightVector).Level,0.f);
+    F.Sources.Reset();
+    F.Study=8; F.HullSpeedMS=3; F.Immersion=1;
+    const auto Engine=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Submerged propeller"),Engine.Depth==1 && Engine.Motor>0 && Engine.Ripple==0);
+    F.Study=2; F.PlungeWatts=78000;
+    const auto Falls=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Leaving boat clears motor"),Falls.Motor==0 && Falls.Current>.4f);
+    TArray<FDreamSFXValue> Values;
+    for(int I=0;I<Layers;++I){
+        const FString Path=DreamSFX::V2::GraphPackageName(FName(Graphs[I]));
+        auto* Source=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
+        const auto* Asset=Source?FindObjectFast<UDreamSFXGraphAsset>(Source,TEXT("DreamSFXGraph")):nullptr;
+        if(!TestTrue(TEXT("Cookable graph"),Asset && Asset->GetGraph())) return false;
+        DreamSFX::V2::FGraphInstance Player;
+        FString Error;
+        if(!Player.Prepare(Asset->GetGraph(),Rate,Error) || !Player.SetState(TEXT("idle"))){AddError(Error);return false;}
+        FMix Probe=Falls;
+        Probe.Level=.72f;Probe.Wind=.5f;Probe.Brook=.4f;Probe.Bubble=.5f;
+        Probe.Values(I,Values);
+        for(auto V:Values)TestTrue(*V.Name.ToString(),Player.SetInput(V.Name,V.Value));
+        TArray<float> Samples;
+        Samples.SetNumUninitialized(Rate);
+        TestEqual(TEXT("Stereo half-second"),Player.Render(Samples.GetData(),Rate/2),Rate/2);
+        TestTrue(TEXT("Signal"),Samples.ContainsByPredicate([](float V){return FMath::Abs(V)>.001f;}));
+        TestFalse(TEXT("Finite, no clipping"),Samples.ContainsByPredicate([](float V){return !FMath::IsFinite(V)||FMath::Abs(V)>=1.f;}));
+        Player.SetInput(TEXT("level"),0);
+        Player.Render(Samples.GetData(),Rate/2);
+        TestFalse(TEXT("Muted tail"),FMath::Abs(Samples.Last())>.0001f || FMath::Abs(Samples[Rate-2])>.0001f);
+        TestFalse(TEXT("Valid sound program"),Player.HasRenderError());
+    }
+    return true;
+}
+#endif

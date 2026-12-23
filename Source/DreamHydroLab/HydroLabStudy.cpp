@@ -1,5 +1,6 @@
 #include "HydroLabStudy.h"
 #include "HydroLabFilm.h"
+#include "HydroLabSound.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -38,6 +39,10 @@ struct FHydroLabRuntime
 {
     int Id=0,Frame=0;
     TUniquePtr<FHydroLabFilm> Film;
+    FHydroLabSound Sound;
+    bool SoundCheck=false;
+    double SoundStart=0;
+    int SoundStep=INDEX_NONE;
     FHydroLens Lens;
     static constexpr float NearCm=8.f;
     LabCoast::FBarrel Barrel;
@@ -265,6 +270,8 @@ void AHydroLabStudy::BeginPlay(){
     if(R.Transit || FParse::Param(FCommandLine::Get(),TEXT("HydroLabFilm"))){
         R.Hidden=true;R.Film=MakeUnique<FHydroLabFilm>();R.Film->Start(R.Transit);
     }
+    R.SoundCheck=!GIsEditor && !R.Film && FParse::Param(FCommandLine::Get(),TEXT("HydroSoundCheck"));
+    R.Sound.Open(*this,*Camera,R.Film.IsValid(),R.SoundCheck);
     int32 Initial=FirstStudy;
     FParse::Value(FCommandLine::Get(),TEXT("HydroLabScene="),Initial);
     Select(FMath::Clamp(Initial,1,HydroControls::Count)-1);
@@ -273,7 +280,7 @@ void AHydroLabStudy::BeginPlay(){
     Player->SetShowMouseCursor(true);
     Player->SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock));
     Dock.Create(Player);
-    if(!R.QA&&!R.Film&&GetWorld()->GetGameViewport()){
+    if(!R.QA&&!R.Film&&!R.SoundCheck&&GetWorld()->GetGameViewport()){
         R.PointerHandle=GetWorld()->GetGameViewport()->OnInputKey().AddWeakLambda(this,[this](const FInputKeyEventArgs& Event){
             if(!Run||!Event.Viewport||Event.Key!=EKeys::LeftMouseButton)return;
             if(Event.Event!=IE_Pressed&&Event.Event!=IE_Released&&Event.Event!=IE_DoubleClick)return;
@@ -467,7 +474,7 @@ void AHydroLabStudy::Refresh(){
         if(C->TextureTarget->SizeY!=Desired)C->TextureTarget->ResizeTarget(1024,Desired);
         C->CaptureSceneDeferred();
     }
-    Dock.Update(R.Id,R.Paused,R.Hidden,R.Scale,R.IceMM);
+    Dock.Update(R.Id,R.Paused,R.Hidden,R.Scale,R.IceMM,R.Sound.Muted());
 }
 void AHydroLabStudy::Act(int Button){
     auto& R=*Run;
@@ -478,12 +485,13 @@ void AHydroLabStudy::Act(int Button){
     if(Button==HydroControls::Alternate){R.Lens.Target=0;R.Alternate=!R.Alternate;R.Yaw=R.Pitch=0;R.Zoom=1;}
     if(Button==HydroControls::Thickness&&R.Id==5){R.IceMM=R.IceMM==16?22:(R.IceMM==22?28:16);R.Time=0;R.Touches.Reset();}
     if(Button==HydroControls::Hide)R.Hidden=!R.Hidden;
+    if(Button==HydroControls::Mute)R.Sound.Toggle();
     if(Button==HydroControls::Dive && R.CanDive()) R.Lens.Target=R.Lens.Target>.5f?0.f:1.f;
     if(Button==HydroControls::Waterline && R.CanDive()) R.Lens.Target=R.Lens.Target==.5f?0.f:.5f;
 }
 void AHydroLabStudy::Controls(){
     auto& R=*Run;
-    static const FKey Keys[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine,EKeys::Zero,EKeys::Hyphen,EKeys::Equals,EKeys::SpaceBar,EKeys::R,EKeys::LeftBracket,EKeys::RightBracket,EKeys::H,EKeys::D,EKeys::X,EKeys::V,EKeys::I};
+    static const FKey Keys[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine,EKeys::Zero,EKeys::Hyphen,EKeys::Equals,EKeys::SpaceBar,EKeys::R,EKeys::LeftBracket,EKeys::RightBracket,EKeys::H,EKeys::M,EKeys::D,EKeys::X,EKeys::V,EKeys::I};
     static_assert(UE_ARRAY_COUNT(Keys)==HydroControls::ActionCount);
     for(int I=0;I<HydroControls::ActionCount;I++)if(Player->WasInputKeyJustPressed(Keys[I]))Act(I);
     if(Player->WasInputKeyJustPressed(EKeys::Left))Select((R.Id+HydroControls::Count-1)%HydroControls::Count);
@@ -529,20 +537,21 @@ void AHydroLabStudy::Tick(float Dt){
     Super::Tick(Dt);
     if(!Run||!IsValid(Player))return;
     auto& R=*Run;
+    int AudioFrame=-1;
     if(R.Film){
         int F=R.Frame++-80;
         Dt=1.f/30.f;
         if(F>=0 && R.Transit){
             constexpr int Sites[]={0,3,4,8};
             const int Shot=F/186, I=F%186;
-            if(Shot==UE_ARRAY_COUNT(Sites)){R.Film->Finish();FPlatformMisc::RequestExit(false);return;}
+            if(Shot==UE_ARRAY_COUNT(Sites)){R.Film->Finish();R.Sound.Finish(R.Transit);FPlatformMisc::RequestExit(false);return;}
             if(I==0)Select(Sites[Shot]);
             if(I==21)Act(HydroControls::Waterline);
             if(I==62 || I==123)Act(HydroControls::Dive);
-            if(I>=6)FScreenshotRequest::RequestScreenshot(false);
+            if(I>=6){AudioFrame=I-6;FScreenshotRequest::RequestScreenshot(false);}
         }else if(F>=0){
             const int Shot=F/126, I=F%126;
-            if(Shot==HydroControls::Count){ R.Film->Finish();FPlatformMisc::RequestExit(false);return; }
+            if(Shot==HydroControls::Count){ R.Film->Finish();R.Sound.Finish(R.Transit);FPlatformMisc::RequestExit(false);return; }
             if(I==0)Select(Shot);
             float U=FMath::Clamp((I-6.f)/119.f,0.f,1.f);
             R.Zoom=1.025f-.11f*U;
@@ -553,14 +562,34 @@ void AHydroLabStudy::Tick(float Dt){
             if((Shot==7||Shot==8||Shot==10)&&I==84)Act(HydroControls::Alternate);
             if(Shot==2&&I==72)Act(HydroControls::Alternate);
             if(Shot==0&&I==33)R.Touches.Emplace(-3.5f,-.45f,R.Time);
-            if(I>=6)FScreenshotRequest::RequestScreenshot(false);
+            if(I>=6){AudioFrame=I-6;FScreenshotRequest::RequestScreenshot(false);}
         }
+    }else if(R.SoundCheck){
+        // Exercise the live UE mixer without a fixed time step. The last six
+        // seconds check pause, resume, mute and unmute on the moving boat.
+        if(R.SoundStep==INDEX_NONE){
+            R.Sound.StartCapture();
+            R.SoundStart=FPlatformTime::Seconds();
+        }
+        const double Elapsed=FPlatformTime::Seconds()-R.SoundStart;
+        const int Step=Elapsed<36 ? int(Elapsed/3.) : 12+int(Elapsed-36.);
+        if(Step!=R.SoundStep){
+            R.SoundStep=Step;
+            UE_LOG(LogTemp,Display,TEXT("HydroProbe step=%d time=%.4f"),Step,Elapsed);
+            if(Step<12)Select(Step);
+            if(Step==12)Select(8);
+            if(Step==13||Step==14)Act(HydroControls::Pause);
+            if(Step==15||Step==16)Act(HydroControls::Mute);
+            if(Step>=18){R.Sound.Finish(false);FPlatformMisc::RequestExit(false);return;}
+        }
+        if(Step==0 && Elapsed>=.75 && R.Touches.IsEmpty()) R.Touches.Emplace(-3,1.65f,R.Time);
+        if(Step==3 && Elapsed>=9.55 && R.Lens.Target==0)Act(HydroControls::Dive);
     }else if(R.QA){
         int F=R.Frame++;
         if(F==12&&!R.Hidden){
             int W,H;Player->GetViewportSize(W,H);
             if(W==1280&&H==720){
-                constexpr int X[]={422,535,648,761,874,989,422,535,648,761,874,989,1002,828,630,733,915};
+                constexpr int X[]={422,535,648,761,874,989,422,535,648,761,874,989,1012,808,630,733,875,936};
                 static_assert(UE_ARRAY_COUNT(X)==HydroControls::ButtonCount);
                 for(int I=0;I<HydroControls::ButtonCount;I++){
                     const int Hit=Dock.Hit(X[I],I<6?576:(I<12?619:675),W,H);
@@ -622,4 +651,5 @@ void AHydroLabStudy::Tick(float Dt){
     R.Lens.Advance(FMath::Min(Dt,.08f));
     if(!R.Paused)R.Time+=FMath::Min(Dt,.08f);
     Refresh();
+    if(Run && AudioFrame>=0)R.Sound.RenderFrame(AudioFrame,R.Transit?180:120);
 }

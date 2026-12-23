@@ -44,11 +44,12 @@ namespace HydroLabDockDesign
         {487, 55, 107, 37, TEXT("Mangroves")},
         {600, 55, 107, 37, TEXT("Glacier")},
         {713, 55, 111, 37, TEXT("Pack ice")},
-        {739, 114, 85, 32, TEXT("Pause")},
-        {565, 114, 85, 32, TEXT("Reset  R")},
+        {752, 114, 72, 32, TEXT("Pause")},
+        {555, 114, 68, 32, TEXT("Reset R")},
         {394, 114, 32, 32, TEXT("-")},
         {497, 114, 32, 32, TEXT("+")},
-        {658, 114, 73, 32, TEXT("Hide  H")}
+        {630, 114, 54, 32, TEXT("Hide")},
+        {691, 114, 54, 32, TEXT("Mute")}
     };
 
     static_assert(UE_ARRAY_COUNT(Regions)==HydroControls::ButtonCount);
@@ -167,7 +168,7 @@ int FHydroLabDock::Hit(float X, float Y, int Width, int Height) const
     return HydroControls::ButtonCount;
 }
 
-void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScale, float IceMM)
+void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScale, float IceMM, bool bMuted)
 {
     using namespace HydroLabDockDesign;
     APlayerController* PC = Player.Get();
@@ -195,15 +196,18 @@ void FHydroLabDock::Update(int Scene, bool bPaused, bool bHidden, float WaveScal
     }
     float X, Y;
     const int Hot = PC->GetMousePosition(X, Y) ? Hit(X, Y, Width, Height) : -1;
-    if (Hot == LastHover && Scene == LastScene && bPaused == bLastPaused && LastWave == WaveScale && LastIce==IceMM) return;
+    if (bMuted==bLastMuted && Hot == LastHover && Scene == LastScene && bPaused == bLastPaused && LastWave == WaveScale && LastIce==IceMM) return;
     if (LastWave != WaveScale && WaveAmount.IsValid())
         WaveAmount->SetText(FText::FromString(FString::Printf(TEXT("%.2fx"), WaveScale)));
+    if (bMuted != bLastMuted && Captions[HydroControls::Mute].IsValid())
+        Captions[HydroControls::Mute]->SetText(FText::FromString(bMuted ? TEXT("Sound") : TEXT("Mute")));
+    bLastMuted=bMuted;
     if (bPaused != bLastPaused && Captions[HydroControls::Pause].IsValid())
         Captions[HydroControls::Pause]->SetText(FText::FromString(bPaused ? TEXT("Play") : TEXT("Pause")));
     for (int I = 0; I < int(UE_ARRAY_COUNT(Regions)); ++I)
     {
         const bool bDisabled = (I == HydroControls::Smaller && WaveScale <= .25f) || (I == HydroControls::Larger && WaveScale >= 2.f);
-        const bool bAccent = I == Scene || I == HydroControls::Pause;
+        const bool bAccent = I == Scene || I == HydroControls::Pause || (I==HydroControls::Mute && bMuted);
         const bool bHot = I == Hot && !bDisabled;
         const FColor Fill = bAccent ? (bHot ? White : Mint) : (bHot ? Hover : Base);
         const FColor Tint = bDisabled ? FColor(95, 122, 126) : (bAccent ? Ink : White);
