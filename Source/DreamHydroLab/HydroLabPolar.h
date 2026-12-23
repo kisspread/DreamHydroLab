@@ -5,6 +5,10 @@
 
 namespace LabPolar
 {
+    // First outward motion of the fractured slab, then first water contact.
+    constexpr float Contact=1.72f;
+    constexpr float Detachment=Contact-.46f;
+    constexpr float Period=12.f;
     class FPack
     {
     public:

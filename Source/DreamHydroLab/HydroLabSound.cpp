@@ -12,6 +12,7 @@
 #include "DreamSFXLive.h"
 #include "Engine/World.h"
 #include "HydroCoast.h"
+#include "HydroLabPolar.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Sound/SoundBase.h"
@@ -34,6 +35,8 @@ namespace HydroMix
     {
         float Body=0,Current=0,Foam=0,Wash=0,Hit=0,Brook=0,Motor=0,Bubble=0,Ripple=0;
         float Frost=0,Strain=0,Crack=0,Wind=0,Canopy=0,WaterPan=0,HitPan=0,Depth=0,Level=0;
+        float Detach=0,Landing=0;
+        bool Pebble=false;
         void Values(int Layer,TArray<FDreamSFXValue>& Out) const
         {
             Out.Reset(8);
@@ -44,9 +47,11 @@ namespace HydroMix
                 Add(TEXT("wash"),Wash);Add(TEXT("hit"),Hit);Add(TEXT("panWater"),WaterPan);
             }else if(Layer==1){
                 Add(TEXT("brook"),Brook);Add(TEXT("motor"),Motor);Add(TEXT("bubble"),Bubble);
-                Add(TEXT("ripple"),Ripple);Add(TEXT("panHit"),HitPan);Add(TEXT("panWater"),WaterPan);
+                // A stone uses its own envelope, isolated from the generic slap.
+                Add(TEXT("ripple"),Pebble ? -Ripple : Ripple);Add(TEXT("panHit"),HitPan);Add(TEXT("panWater"),WaterPan);
             }else{
-                Add(TEXT("frost"),Frost);Add(TEXT("strain"),Strain);Add(TEXT("crack"),Crack);
+                // Each signed port carries two mutually exclusive source types.
+                Add(TEXT("frost"),Frost-Detach);Add(TEXT("strain"),Strain);Add(TEXT("crack"),Crack-Landing);
                 Add(TEXT("wind"),Wind);Add(TEXT("canopy"),Canopy);Add(TEXT("panHit"),HitPan);
             }
         }
@@ -56,7 +61,7 @@ namespace HydroMix
     // Integrate energy over the observation window, independent of the render rate.
     struct FResponse
     {
-        float Strike=0,Fracture=0,Tap=0,EventPan=0,Surge=0,Previous=0,Gate=0;
+        float Detach=0,Landing=0,Fracture=0,Tap=0,EventPan=0,Surge=0,Previous=0,Gate=0;
         int Scene=INDEX_NONE;
         FMix Sample(const FHydroAcousticFrame& F,TConstArrayView<FDreamSFXZone> Zones,FVector Right)
         {
@@ -65,7 +70,8 @@ namespace HydroMix
             if(Scene!=F.Study){*this=FResponse();Scene=F.Study;}
             const float T=F.Time,Dt=F.WindowSeconds;
             Gate=Unit(Gate+Dt*6.f);
-            Strike*=expf(-Dt*12.f);
+            Detach*=expf(-Dt*24.f);
+            Landing*=expf(-Dt*24.f);
             Fracture*=expf(-Dt*32.f);
             Tap*=expf(-Dt*19.f);
             float Weight=0,Side=0,Proximity=0;
@@ -86,10 +92,14 @@ namespace HydroMix
                 if(S.Kind==TEXT("Ripple")){
                     Tap=.41f+.52f*Near;
                     EventPan=Pan(Delta,Right);
-                }else if(S.Kind==TEXT("IceCrack") || S.Kind==TEXT("IceRelease") || S.Kind==TEXT("Calving")){
-                    const bool Glacier=S.Kind==TEXT("Calving");
-                    Fracture=(S.Kind==TEXT("IceRelease")?.42f:.96f)*sqrtf(Near);
-                    Strike=Glacier?.92f:(S.Kind==TEXT("IceRelease")?.51f:.19f);
+                }else if(S.Kind==TEXT("IceCrack")){
+                    Fracture=.99f*sqrtf(Near);
+                    EventPan=Pan(Delta,Right);
+                }else if(S.Kind==TEXT("GlacierBreak")){
+                    Detach=.85f*sqrtf(.5f+.5f*Near);
+                    EventPan=Pan(Delta,Right);
+                }else if(S.Kind==TEXT("Calving")){
+                    Landing=.97f*sqrtf(.5f+.5f*Near);
                     EventPan=Pan(Delta,Right);
                 }else if(S.Kind==TEXT("SprayReturn")){
                     Returns=Unit(sqrtf(S.EnergyJ/(Dt*46.f)));
@@ -106,6 +116,7 @@ namespace HydroMix
             M.Depth=F.Immersion;
             switch(Scene){
             case 0: // Still water, short, isolated laps under the lilies.
+                M.Pebble=true;
                 M.Body=.085f+.13f*Wave; M.Brook=.04f+.13f*Lapping*Lapping;
                 M.Foam=.018f+.023f*Lapping; M.Wind=.15f; M.Canopy=.22f;
                 M.Bubble=.028f+.07f*Wave*Wave; M.Wash=.11f*Lapping*NearSurface;
@@ -123,10 +134,10 @@ namespace HydroMix
                 M.Hit=.085f*Returns; M.Wind=.08f;
                 break;
             }
-            case 3: // Coral shallows, short irregular bubbly backwash.
-                M.Body=.12f+.18f*Wave; M.Wash=.11f+.19f*Wave;
-                M.Foam=.045f+.095f*Lapping; M.Wind=.17f; M.Canopy=.105f;
-                M.Bubble=.09f+.14f*Lapping; M.Brook=.09f+.07f*Wave;
+            case 3: // Sheltered reef. No surf, white water or stream at rest.
+                M.Body=.026f+.055f*Swell;
+                M.Wind=.078f; M.Canopy=.046f;
+                M.Bubble=.012f+.025f*F.Immersion;
                 break;
             case 4:
                 M.Body=.32f+.46f*Swell; M.Current=.14f+.16f*Tall;
@@ -135,9 +146,10 @@ namespace HydroMix
                 M.Wash=.33f*Front; M.Bubble=.05f+.15f*Front;
                 break;
             case 5:
-                M.Body=.085f; M.Wind=.24f; M.Frost=.84f;
-                M.Strain=Unit(F.IceLoad)*.87f; M.Bubble=.06f+.25f*Strike;
-                M.Wash=.065f*Lapping+.3f*Strike;
+                // The release is part of the same step. No second thump, sustained
+                // pitched flex or bubble tail after the sheet has opened.
+                M.Body=.048f; M.Wind=.21f;
+                M.Strain=.045f*Unit(F.IceLoad);
                 break;
             case 6:{
                 // Use the same phase and profile as the rendered front, at three shore stations.
@@ -171,12 +183,16 @@ namespace HydroMix
                 M.Wash=.05f+.075f*Wave; M.Foam=.04f+.08f*V;
                 break;
             case 10:{
-                const float Age=FMath::Fmod(T,12.f)-1.72f;
-                const float Collapse=Age<0?0.f:expf(-Age*.87f);
-                M.Frost=.73f; M.Strain=.14f+.38f*Unit(1.f-FMath::Abs(Age+.13f)*1.45f);
-                M.Body=.18f+.75f*Collapse; M.Wind=.31f;
-                M.Wash=.08f+.74f*Collapse; M.Foam=.07f+.68f*Collapse;
-                M.Current=.53f*Collapse; M.Bubble=.05f+.38f*Collapse;
+                const float Age=FMath::Fmod(T,LabPolar::Period)-LabPolar::Contact;
+                // The lip breaks first. Only the later water contact starts the
+                // expanding plume, which reaches full width after the impact.
+                const float Spread=FMath::SmoothStep(.085f,.37f,Age);
+                const float Spray=Spread*expf(-FMath::Max(0.f,Age-.37f)*1.03f);
+                const float Backwash=FMath::SmoothStep(.19f,.66f,Age)*expf(-FMath::Max(0.f,Age-.66f)*.94f);
+                M.Body=.16f+.33f*Spray; M.Wind=.26f;
+                M.Wash=.035f+.73f*Backwash; M.Foam=.013f+.82f*Spray;
+                M.Current=.39f*Spray; M.Bubble=.018f+.61f*Spray;
+                M.Brook=.22f*Backwash;
                 break;
             }
             case 11:
@@ -187,14 +203,16 @@ namespace HydroMix
             }
             // Separate the quick leading edge from the slower trailing foam.
             Surge=FMath::Max(Front,Surge*expf(-Dt*1.65f));
-            M.Hit=Unit(M.Hit+Strike+.135f*Front+.20f*Unit((Front-Previous)/Dt*.42f)*Front+.17f*Tap);
+            M.Hit=Unit(M.Hit+.135f*Front+.20f*Unit((Front-Previous)/Dt*.42f)*Front+(M.Pebble?0.f:.17f*Tap));
             Previous=Front;
             M.Foam=Unit(M.Foam+.116f*Surge);
             M.Bubble=Unit(M.Bubble+.17f*F.Immersion);
             M.Ripple=Tap;
             M.Crack=Fracture;
-            M.HitPan=(Tap+Strike+Fracture>.025f)?EventPan:M.WaterPan;
-            if(Tap+Strike>.08f)M.WaterPan=EventPan;
+            M.Detach=Detach;
+            M.Landing=Landing;
+            M.HitPan=(Tap+Detach+Landing+Fracture>.025f)?EventPan:M.WaterPan;
+            if(Tap+Landing>.08f)M.WaterPan=EventPan;
             M.Level*=.72f+.24f*NearSurface;
             return M;
         }
@@ -310,8 +328,8 @@ struct FHydroLabSound::FImpl
         if(!Camera.IsValid() || Failed)return;
         Mix=Response.Sample(Frame,Zones,Camera->GetRightVector());
         Apply();
-        if(Recording && (Mix.Ripple>.3f || Mix.Crack>.1f || FMath::Abs(PreviousDepth-Mix.Depth)>.15f)){
-            UE_LOG(LogTemp,Display,TEXT("HydroProbe contact scene=%d drop=%.4f ice=%.4f depth=%.4f"),Frame.Study+1,Mix.Ripple,Mix.Crack,Mix.Depth);
+        if(Recording && (Mix.Ripple>.3f || Mix.Crack+Mix.Landing+Mix.Detach>.1f || FMath::Abs(PreviousDepth-Mix.Depth)>.15f)){
+            UE_LOG(LogTemp,Display,TEXT("HydroProbe contact scene=%d drop=%.4f ice=%.4f depth=%.4f detach=%.4f landing=%.4f"),Frame.Study+1,Mix.Ripple,Mix.Crack,Mix.Depth,Mix.Detach,Mix.Landing);
             PreviousDepth=Mix.Depth;
         }
         if(Frame.Study!=LastScene){
@@ -327,7 +345,15 @@ struct FHydroLabSound::FImpl
 
     void Write(int Frame,int Length)
     {
-        if(!Film || Failed || Frame<0 || Frame>=Length)return;
+        if(!Film || Failed || Frame>=Length)return;
+        if(Frame<0){
+            for(auto& Graph:Print){
+                if(Graph.Render(Scratch.GetData(),HydroMix::Frames)!=HydroMix::Frames || Graph.HasRenderError()){
+                    Fault(TEXT("Failed to pre-roll audio"));return;
+                }
+            }
+            return;
+        }
         // The viewport may render slower than real time. Clock the same three
         // graphs with the exact controls of this image and 1/30 s of stereo PCM.
         constexpr int N=HydroMix::Frames;
@@ -444,6 +470,7 @@ bool FHydroSoundTest::RunTest(const FString&)
     const auto B=R.Sample(F,{},-FVector::RightVector);
     TestTrue(TEXT("Orbit flips the sound of a contact"),A.HitPan>.5f && B.HitPan<-.5f);
     TestTrue(TEXT("Contact is audible"),A.Ripple>.4f);
+    TestTrue(TEXT("Lake stone stays out of surf impact"),A.Pebble && A.Hit==0);
     TestEqual(TEXT("A reset closes the gate"),L.Sample({}, {}, FVector::RightVector).Level,0.f);
     F.Sources.Reset();
     F.Study=8; F.HullSpeedMS=3; F.Immersion=1;
@@ -452,6 +479,30 @@ bool FHydroSoundTest::RunTest(const FString&)
     F.Study=2; F.PlungeWatts=78000;
     const auto Falls=L.Sample(F,{},FVector::RightVector);
     TestTrue(TEXT("Leaving boat clears motor"),Falls.Motor==0 && Falls.Current>.4f);
+    F.Study=3; F.Immersion=0;
+    const auto Lagoon=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Sheltered water has no current, shoaling or foam"),
+        Lagoon.Brook==0 && Lagoon.Current==0 && Lagoon.Foam==0 && Lagoon.Wash==0);
+    F.Study=5; F.IceLoad=1;
+    F.Add(TEXT("IceCrack"),FVector::ZeroVector,0,1,1,1);
+    const auto Step=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Brittle ice only"),Step.Crack>.5f && Step.Hit==0 && Step.Frost==0);
+    F.Sources.Reset();
+    F.Add(TEXT("IceRelease"),FVector::ZeroVector,0,1,1,1);
+    TestEqual(TEXT("No second impact at release"),L.Sample(F,{},FVector::RightVector).Hit,0.f);
+    F.Study=10; F.Time=LabPolar::Detachment;
+    F.Sources.Reset();
+    F.Add(TEXT("GlacierBreak"),FVector::ZeroVector,0,1,1,1);
+    const auto Cliff=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Rumble only"),Cliff.Detach>.5f && Cliff.Landing==0 && Cliff.Hit==0);
+    F.Time=LabPolar::Contact;
+    F.Sources.Reset();
+    F.Add(TEXT("Calving"),FVector::ZeroVector,0,1,1,1);
+    const auto Impact=L.Sample(F,{},FVector::RightVector);
+    F.Time+=.4f;
+    F.Sources.Reset();
+    const auto Plume=L.Sample(F,{},FVector::RightVector);
+    TestTrue(TEXT("Mass lands first, then spray"),Impact.Landing>.5f && Impact.Foam<.03f && Plume.Foam>.6f);
     TArray<FDreamSFXValue> Values;
     for(int I=0;I<Layers;++I){
         const FString Path=DreamSFX::V2::GraphPackageName(FName(Graphs[I]));

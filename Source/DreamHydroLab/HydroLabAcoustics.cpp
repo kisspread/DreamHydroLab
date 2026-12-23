@@ -4,6 +4,7 @@
 #include "HydroLabTropics.h"
 #include "HydroIceEdge.h"
 #include "HydroPolar.h"
+#include "HydroLabPolar.h"
 #if HYDROLAB_WITH_SFX
 #include "DreamSFXField.h"
 #endif
@@ -184,7 +185,11 @@ void FHydroLabAcoustics::Update(int32 Id,float Time,bool bPaused,FVector Listene
         Last.HullSpeedMS=V;
         Last.Add(TEXT("Propeller"),FVector(Stern.X,Stern.Y,0),V,5.f*V*V*V*Dt,Last.AerationProxy);
     }
-    if (Id==10 && Crosses(Time,Dt,12.f,1.72))
+    if (Id==10 && Crosses(Time,Dt,LabPolar::Period,LabPolar::Detachment))
+    {
+        Last.Add(TEXT("GlacierBreak"),FVector(4.1,-.65,2.2),0,1.f,1.f,1,true,TEXT("Ice"));
+    }
+    if (Id==10 && Crosses(Time,Dt,LabPolar::Period,LabPolar::Contact))
     {
         // Reference one-kilogram impact at the first contact in LabPolar::Calve.
         const float Speed=FMath::Sqrt(2.f*9.81f*.43f);

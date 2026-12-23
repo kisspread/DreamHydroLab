@@ -12,10 +12,8 @@ using Vec=FVector;
 using Pt=FVector2D;
 using Col=FLinearColor;
 using Mesh=FHydroLabMesh;
-constexpr float Contact=1.72f;
 constexpr float ImpactX=2.38f;
 constexpr float ImpactY=-.65f;
-constexpr float Period=12.f;
 constexpr float Turn=2.f*UE_PI;
 static float Sat(float A){ return FMath::Clamp(A,0.f,1.f); }
 static float Noise(float A,float B){ return FMath::PerlinNoise2D(Pt(A,B)); }

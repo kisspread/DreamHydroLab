@@ -548,7 +548,8 @@ void AHydroLabStudy::Tick(float Dt){
             if(I==0)Select(Sites[Shot]);
             if(I==21)Act(HydroControls::Waterline);
             if(I==62 || I==123)Act(HydroControls::Dive);
-            if(I>=6){AudioFrame=I-6;FScreenshotRequest::RequestScreenshot(false);}
+            AudioFrame=I-6;
+            if(I>=6)FScreenshotRequest::RequestScreenshot(false);
         }else if(F>=0){
             const int Shot=F/126, I=F%126;
             if(Shot==HydroControls::Count){ R.Film->Finish();R.Sound.Finish(R.Transit);FPlatformMisc::RequestExit(false);return; }
@@ -562,7 +563,8 @@ void AHydroLabStudy::Tick(float Dt){
             if((Shot==7||Shot==8||Shot==10)&&I==84)Act(HydroControls::Alternate);
             if(Shot==2&&I==72)Act(HydroControls::Alternate);
             if(Shot==0&&I==33)R.Touches.Emplace(-3.5f,-.45f,R.Time);
-            if(I>=6){AudioFrame=I-6;FScreenshotRequest::RequestScreenshot(false);}
+            AudioFrame=I-6;
+            if(I>=6)FScreenshotRequest::RequestScreenshot(false);
         }
     }else if(R.SoundCheck){
         // Exercise the live UE mixer without a fixed time step. The last six
@@ -651,5 +653,5 @@ void AHydroLabStudy::Tick(float Dt){
     R.Lens.Advance(FMath::Min(Dt,.08f));
     if(!R.Paused)R.Time+=FMath::Min(Dt,.08f);
     Refresh();
-    if(Run && AudioFrame>=0)R.Sound.RenderFrame(AudioFrame,R.Transit?180:120);
+    if(Run && R.Film && R.Frame>80)R.Sound.RenderFrame(AudioFrame,R.Transit?180:120);
 }

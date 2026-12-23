@@ -54,6 +54,11 @@ bool FHydroLabAcousticsTest::RunTest(const FString&)
     Tick(8,.5f);
     Tick(8,.56f);
     TestEqual(TEXT("Route velocity"),Stream.Latest().HullSpeedMS,LabTropics::Route(.56f).Velocity.Size());
+    Tick(10,1.22f);
+    Tick(10,1.30f);
+    TestTrue(TEXT("Cliff releases before water contact"),Has(TEXT("GlacierBreak")) && !Has(TEXT("Calving")));
+    Tick(10,1.45f);
+    TestFalse(TEXT("No repeated cliff rumble"),Has(TEXT("GlacierBreak")));
     Tick(10,1.7f);
     Tick(10,1.76f);
     TestTrue(TEXT("Calving crossing"),Has(TEXT("Calving")));
