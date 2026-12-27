@@ -16,6 +16,12 @@ Unreal Engine 5.8 water simulation library. Enable DreamHydroLab and add DreamHy
 | HydroLens.h | Interpolate an ascending rectilinear mesh with the same diagonal as the renderer. The returned gradient describes the local plane. Lens progress supports reversible and manual crossings. |
 | HydroAcoustics.h | Emit bounded source batches with energy in joules, speed in m/s, position in metres and observation time in seconds. The observer can convert them to particle events. |
 
+## Tributary inflow on a surveyed reach
+
+`FHydroRiverFlow::Bake` uses one discharge throughout a reach. Use `BakeProfile` for a river with junctions. Pass a nonnegative total discharge in m³/s for every downstream row. A constant profile uses the original path. A partly dry cross-section still conveys its assigned flow. A fully blocked section stops transport in the whole connected reach.
+
+The solver distributes the supplied flow over each wet section and restores the section total after adding wakes. It follows changes in normalised streamline shares when calculating lateral velocity. This represents inflow distributed across the section, without a prescribed transverse jet. The travel coordinate integrates the inverse of section mean speed so that an accelerating current has continuous phase. The caller provides the graph and the transition around each confluence. This steady approximation does not exchange stored water between reaches.
+
 ## Optional GPU programs
 
 DreamComputeShader can load the programs under DreamSource/Compute. They use independent per-instance storage. The host supplies input data and binds output textures.

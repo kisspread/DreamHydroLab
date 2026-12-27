@@ -19,6 +19,14 @@ UE 5.8 水体插件。一个引擎安装目录提供两个运行时模块，分�
 | DreamHydro | [水体数值模型](Docs/Core.md)、镜头水位测量、声音信号定义。C++ 只依赖 Core。 |
 | DreamHydroLab | Win64 场景、渲染、相机、DreamGUI、环境适配、程序化声音与自动化。 |
 
+## 在梦境工坊里画河
+
+同时启用 DreamWorkshop 和 DreamGeology 时，河流工具可用 **Watery**。同级 DreamGeology 的河流 SDK 提供可选接口，更新接口后需重建宿主编辑器。工坊负责绘制与预览，HydroLab 按真实地形断面、主石和流速生成绕流、迎水面抬升、接触白浪和持续输运的泡沫。编辑器中可主动试听，在游戏中按听者位置混合附近的流水与卷气声。无需把示例关卡、Study Actor 或专用 GameMode 加入个人地图。
+
+[河道、障碍物、声音和测试](Docs/WorkshopRiver.md) · [专用水面材质](Content/Water/M_HydroMapRiver.uasset)
+
+## 核心库
+
 项目使用核心算法时，在 .uproject 或上层 .uplugin 中启用 DreamHydroLab，在使用方 Build.cs 中依赖 DreamHydro。Win64 启用该插件仍会启用插件描述文件声明的依赖。交互演示只在示例关卡放置的 Actor 运行时启动。
 
     PrivateDependencyModuleNames.Add("DreamHydro");

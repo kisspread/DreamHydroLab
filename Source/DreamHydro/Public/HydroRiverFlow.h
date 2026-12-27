@@ -45,4 +45,16 @@ struct DREAMHYDRO_API FHydroRiverFlow
 	 */
 	void Bake(int32 InRows, int32 InColumns, float LengthM, float WidthM, float FlowM3s,
 		const TArray<float>& BedDepthM, const TArray<FHydroRiverStone>& Stones);
+
+	/** Same grid and stone rules. Each row supplies its total discharge (m³/s)
+	 * including local tributaries. The input profile must have exactly InRows values.
+	 * A constant profile is equivalent to Bake. */
+	void BakeProfile(int32 InRows, int32 InColumns, float LengthM, float WidthM,
+		TConstArrayView<float> SectionM3s, const TArray<float>& BedDepthM,
+		const TArray<FHydroRiverStone>& Stones);
+
+private:
+	void BakeInternal(int32 InRows, int32 InColumns, float LengthM, float WidthM, float FlowM3s,
+		TConstArrayView<float> SectionM3s, const TArray<float>& BedDepthM,
+		const TArray<FHydroRiverStone>& Stones);
 };

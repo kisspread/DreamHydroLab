@@ -1,5 +1,12 @@
 #include "HydroLabSound.h"
 #include "HydroLabStudy.h"
+#if HYDROLAB_WITH_MAP && WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+#include "HydroMapAudio.h"
+#include "Editor.h"
+#include "GameFramework/PlayerController.h"
+#include "PlayInEditorDataTypes.h"
+#include "Tests/AutomationEditorCommon.h"
+#endif
 
 #if HYDROLAB_WITH_SFX
 #include "Audio.h"
@@ -448,6 +455,117 @@ void FHydroLabSound::RenderFrame(int Frame,int Length){if(Impl) Impl->Write(Fram
 void FHydroLabSound::Toggle(){if(Impl){Impl->Muted=!Impl->Muted;Impl->Apply();}}
 bool FHydroLabSound::Muted() const{return !Impl||Impl->Muted||Impl->Failed;}
 
+#if HYDROLAB_WITH_MAP
+namespace HydroMix
+{
+    static FMix RiverMix(FResponse& Response, const FHydroAcousticFrame& Frame, FVector Right, float Level)
+    {
+        TArray<FDreamSFXParticleEvent> Events;
+        TArray<FDreamSFXZone> Zones;
+        Frame.ToParticleEvents(Events);
+        UDreamSFXField::Group(Events,Frame.ListenerM*100.,Zones,3200.f,5,90.f);
+        FMix Result=Response.Sample(Frame,Zones,Right);
+        Result.Level *= FMath::Clamp(Level,0.f,1.f);
+        return Result;
+    }
+}
+
+struct FHydroMapVoices::FImpl
+{
+    static constexpr int32 Count=2; // Coastline and Runnels. No lab bird calls or ice effects.
+    HydroMix::FResponse Response;
+    TStrongObjectPtr<UAudioComponent> Voices[Count];
+    TArray<FDreamSFXValue> Controls;
+    bool bFailed=false;
+
+    ~FImpl()
+    {
+        if (IsGarbageCollecting()) return;
+        for (auto& Voice:Voices)
+            if (IsValid(Voice.Get()))
+            {
+                Voice->Stop();
+                Voice->DestroyComponent();
+            }
+    }
+
+    void Error(const FString& Why)
+    {
+        bFailed=true;
+        UE_LOG(LogTemp,Warning,TEXT("HydroLab river voice: %s"),*Why);
+        for (auto& Voice:Voices) if (IsValid(Voice.Get())) Voice->Stop();
+    }
+
+    void Open(UWorld& World)
+    {
+        for (int32 I=0; I<Count; ++I)
+        {
+            const FString Path=HydroMix::SoundPackage(I);
+            auto* Sound=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
+            if (!Sound) { Error(Path); return; }
+            Sound->InitResources();
+            auto* Voice=NewObject<UAudioComponent>(GetTransientPackage(),NAME_None,RF_Transient);
+            Voices[I].Reset(Voice);
+            Voice->bAutoActivate=false;
+            Voice->bAutoDestroy=false;
+            Voice->bAllowSpatialization=false; // Stereo panning already lives inside the graphs.
+            Voice->bIsUISound=!World.IsGameWorld();
+#if WITH_EDITOR
+            Voice->bIsPreviewSound=!World.IsGameWorld();
+#endif
+            Voice->SetSound(Sound);
+            Voice->RegisterComponentWithWorld(&World);
+        }
+    }
+};
+
+FHydroMapVoices::FHydroMapVoices()=default;
+FHydroMapVoices::~FHydroMapVoices()=default;
+void FHydroMapVoices::Close(){Impl.Reset();}
+
+void FHydroMapVoices::Update(UWorld& World,const FHydroAcousticFrame& Frame,FVector Right,float Level)
+{
+    if (!Frame.IsActive() || Level<=0.f) { Close(); return; }
+    if (!Impl)
+    {
+        Impl=MakeUnique<FImpl>();
+        Impl->Open(World);
+    }
+    if (Impl->bFailed) return;
+    const auto Mix=HydroMix::RiverMix(Impl->Response,Frame,Right,Level);
+    int32 Started=0;
+    for (int32 I=0; I<FImpl::Count; ++I)
+    {
+        auto* Voice=Impl->Voices[I].Get();
+        if (!IsValid(Voice)) { Close(); return; }
+        Mix.Values(I,Impl->Controls);
+        const bool Start=!Voice->IsPlaying();
+        FString Why;
+        if (!UDreamSFXLive::Drive(Voice,Impl->Controls,Why,Start?FName(TEXT("idle")):NAME_None,Start))
+        {
+            Impl->Error(Why);
+            return;
+        }
+        Started+=Start && Voice->IsPlaying();
+    }
+    if (Started && FParse::Param(FCommandLine::Get(),TEXT("HydroMapSoundCheck")))
+        UE_LOG(LogTemp,Display,TEXT("HydroMapSound %s playing=%d taps=%d flow=%.2f aeration=%.2f pan=%.2f level=%.2f"),
+            World.IsGameWorld()?TEXT("play"):TEXT("editor"),Started,Frame.Sources.Num(),Frame.FlowMS,
+            Frame.AerationProxy,Mix.WaterPan,Mix.Level);
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+int32 FHydroMapVoices::ActiveCount() const
+{
+    int32 Active=0;
+    if (Impl)
+        for (const auto& Voice : Impl->Voices)
+            Active+=IsValid(Voice.Get()) && Voice->IsPlaying();
+    return Active;
+}
+#endif
+#endif
+
 #else
 struct FHydroLabSound::FImpl {};
 void FHydroLabSound::StartCapture(){}
@@ -462,6 +580,218 @@ FHydroLabSound::FHydroLabSound()=default;
 FHydroLabSound::~FHydroLabSound()=default;
 
 #if HYDROLAB_WITH_SFX && WITH_DEV_AUTOMATION_TESTS
+#if HYDROLAB_WITH_MAP && WITH_EDITOR
+namespace HydroMix
+{
+// Explicit, isolated acceptance test. Record the PIE device's main submix
+// before -MuteAudio zeroes the hardware output. No microphone, OS gain,
+// camera actor, map edit, music or synthetic replacement is involved.
+struct FMapPIECheck
+{
+    double Start=FPlatformTime::Seconds();
+    double Since=Start;
+    int32 Stage=0;
+    FVector Point=FVector::ZeroVector;
+    FVector Forward=FVector::ForwardVector;
+    FVector Right=FVector::RightVector;
+    TWeakObjectPtr<APlayerController> Listener;
+    TWeakObjectPtr<UWorld> Session;
+    bool bRecording=false;
+
+    void End()
+    {
+        if (Listener.IsValid()) Listener->ClearAudioListenerOverride();
+        Listener.Reset();
+        if (bRecording && Session.IsValid() && Session->GetAudioDevice().IsValid())
+        {
+            float Channels=0,Hz=0;
+            Session->GetAudioDevice()->StopRecording(nullptr,Channels,Hz);
+        }
+        bRecording=false;
+    }
+
+    bool Tick(FAutomationTestBase& Test)
+    {
+        auto Fail=[&](const FString& Error){End();Test.AddError(Error);return true;};
+        const double Now=FPlatformTime::Seconds(),Age=Now-Since;
+        if (Now-Start>85. || (Stage>0 && Age>13.))
+            return Fail(FString::Printf(TEXT("HydroMap PIE audio stalled at stage %d"),Stage));
+        UWorld* World=GEditor?GEditor->PlayWorld:nullptr;
+        APlayerController* PC=World?World->GetFirstPlayerController():nullptr;
+        if (!PC || !World->GetAudioDevice().IsValid()) return false;
+        FVector View,Front,Side;
+        PC->GetAudioListenerPosition(View,Front,Side);
+        HydroMap::FEmitter Nearest;
+        int32 Voices=0;
+        if (!HydroMap::InspectPlayback(*World,View,Nearest,Voices)) return false;
+        if (Stage==0)
+        {
+            Session=World;
+            Listener=PC;
+            Point=Nearest.LocationM*100.;
+            Forward=FVector(Nearest.Direction.X,Nearest.Direction.Y,0).GetSafeNormal();
+            Right=FVector(-Forward.Y,Forward.X,0.);
+            PC->SetAudioListenerOverride(nullptr,Point-Right*310.+FVector(0,0,155.),Forward.Rotation());
+            Stage=1;
+            Since=Now;
+            return false;
+        }
+        if (Listener.Get()!=PC || Session.Get()!=World) return Fail(TEXT("PIE listener changed during capture"));
+        if (Stage==1)
+        {
+            if (Voices!=2 || Age<.8) return false;
+            World->GetAudioDevice()->StartRecording(nullptr,9.f);
+            bRecording=true;
+            Stage=2;
+            Since=Now;
+            return false;
+        }
+        if (Stage==2)
+        {
+            // Walk along the bank and turn towards the opposite direction.
+            const double T=FMath::Clamp(Age/7.2,0.,1.);
+            const double Yaw=Forward.Rotation().Yaw+180.*FMath::SmoothStep(.24,.76,T);
+            const FVector Ear=Point+Forward*(T*500.-250.)-Right*(310.+150.*FMath::Sin(T*UE_DOUBLE_PI));
+            PC->SetAudioListenerOverride(nullptr,Ear+FVector(0,0,155.),FRotator(0.,Yaw,0.));
+            if (Age<7.2) return false;
+            float Channels=0,Hz=0;
+            const auto& Samples=World->GetAudioDevice()->StopRecording(nullptr,Channels,Hz);
+            bRecording=false;
+            if (Channels<2 || Hz<22050 || Samples.IsEmpty())
+                return Fail(TEXT("PIE audio output was empty or not stereo"));
+            const double Seconds=Samples.Num()/(Channels*Hz);
+            if (Seconds<5. || Seconds>10.)
+                return Fail(FString::Printf(TEXT("PIE mixer recorded %.3f s"),Seconds));
+            double Power=0.;
+            float Peak=0.f;
+            for (float X:Samples)
+            {
+                if (!FMath::IsFinite(X)) return Fail(TEXT("PIE mix contains a non-finite sample"));
+                Peak=FMath::Max(Peak,FMath::Abs(X));
+                Power+=double(X)*X;
+            }
+            const double RMS=FMath::Sqrt(Power/Samples.Num());
+            Test.AddInfo(FString::Printf(TEXT("HydroMap PIE device: %.3f s, %.0f Hz, %.0f channels, RMS %.6f, peak %.6f"),
+                Seconds,Hz,Channels,RMS,Peak));
+            if (RMS<.0001 || Peak>=1.f)
+                return Fail(TEXT("PIE mixer silent or clipped; check EnableGameSound and the process's background gain"));
+            Save(TEXT("WorkshopRiverPIE.wav"),MakeArrayView(Samples.GetData(),Samples.Num()),int32(Channels),int32(Hz));
+            PC->SetAudioListenerOverride(nullptr,Point+FVector(0.,0.,25000.),Forward.Rotation());
+            Stage=3;
+            Since=Now;
+            return false;
+        }
+        if (Stage==3)
+        {
+            if (Voices!=0 || Age<.25) return false;
+            PC->SetAudioListenerOverride(nullptr,Point+FVector(0.,0.,160.),Forward.Rotation());
+            Stage=4;
+            Since=Now;
+            return false;
+        }
+        if (Voices!=2 || Age<.3) return false;
+        End();
+        Test.AddInfo(TEXT("HydroMap PIE river voices, near / out of range / back at bank: 2 / 0 / 2"));
+        return true;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHydroMapAudioTest,"DreamHydro.Workshop.Audio",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FHydroMapAudioTest::RunTest(const FString&)
+{
+    using namespace HydroMix;
+    TArray<HydroMap::FEmitter> Sources;
+    for (int32 I=-12; I<=12; ++I)
+        Sources.Add({FVector(I*.2,4.,0.),1.8f,.58f,.7f,1.f});
+    FHydroAcousticFrame Frame;
+    const float Level=HydroMap::Observe(Sources,FVector(0.,0.,1.),1.f,.05f,Frame);
+    FResponse RightResponse,LeftResponse;
+    FMix R,L;
+    for (int32 I=0; I<6; ++I)
+    {
+        R=RiverMix(RightResponse,Frame,FVector::RightVector,Level);
+        L=RiverMix(LeftResponse,Frame,-FVector::RightVector,Level);
+    }
+    TestTrue(TEXT("Large river capped at a bounded source budget"),
+        Frame.Sources.Num()==FHydroAcousticFrame::MaxSources);
+    TestTrue(TEXT("River rotates across the listener"),R.WaterPan>.5f && L.WaterPan<-.5f);
+    TestTrue(TEXT("Mix follows rapids and aeration"),R.Brook>.4f && R.Current>.4f && R.Foam>.30f);
+
+    // Render both real MetaSound programs from the same controls used in PIE.
+    // Exercise a direction reversal, not just an isolated channel trigger.
+    constexpr int32 Half=Rate;
+    TArray<float> Track,Scratch;
+    Track.Init(0.f,4*Half);
+    Scratch.SetNumUninitialized(2*Half);
+    for (int32 I=0; I<2; ++I)
+    {
+        const FString Path=SoundPackage(I);
+        auto* Source=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
+        auto* Asset=Source ? FindObjectFast<UDreamSFXGraphAsset>(Source,TEXT("DreamSFXGraph")) : nullptr;
+        if (!Asset || !Asset->GetGraph()) { AddError(Path); return false; }
+        DreamSFX::V2::FGraphInstance Player;
+        FString Error;
+        if (!Player.Prepare(Asset->GetGraph(),Rate,Error) || !Player.SetState(TEXT("idle")))
+        { AddError(Error);return false; }
+        for (int32 Side=0; Side<2; ++Side)
+        {
+            TArray<FDreamSFXValue> Parameters;
+            (Side==0 ? R : L).Values(I,Parameters);
+            for (const auto& Item:Parameters)
+                if (!Player.SetInput(Item.Name,Item.Value)) { AddError(Item.Name.ToString());return false; }
+            if (Player.Render(Scratch.GetData(),Half)!=Half || Player.HasRenderError())
+            { AddError(Path);return false; }
+            for (int32 K=0; K<2*Half; ++K)
+                Track[Side*2*Half+K]+=Scratch[K];
+        }
+    }
+    double LR[2][2]={};
+    float Peak=0.f;
+    for (int32 K=0; K<Track.Num(); ++K)
+    {
+        if (!FMath::IsFinite(Track[K])) {AddError(TEXT("Non-finite HydroLab mix"));return false;}
+        Peak=FMath::Max(Peak,FMath::Abs(Track[K]));
+        if ((K/2)%Half>Rate/5) LR[K/(2*Half)][K%2]+=FMath::Square(double(Track[K]));
+    }
+    AddInfo(FString::Printf(TEXT("HydroMap audio peak %.4f; stereo energy %.3f/%.3f then %.3f/%.3f"),
+        Peak,LR[0][0],LR[0][1],LR[1][0],LR[1][1]));
+    TestTrue(TEXT("A moving listener hears the opposite channel dominate"),
+        LR[0][1]>LR[0][0] && LR[1][0]>LR[1][1]);
+    TestTrue(TEXT("Real river mix is audible and unclipped"),Peak>.001f && Peak<1.f);
+    if (FParse::Param(FCommandLine::Get(),TEXT("HydroMapSoundCheck")))
+    {
+        Save(TEXT("WorkshopRiver.wav"),Track,2,Rate);
+        UWorld* World=GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+        if (!World || !World->GetAudioDevice().IsValid() || !FApp::CanEverRenderAudio())
+        {AddError(TEXT("-HydroMapSoundCheck requires an enabled audio device"));return false;}
+        FHydroMapVoices Voices;
+        Voices.Update(*World,Frame,FVector::RightVector,Level);
+        TestEqual(TEXT("Two editor voices started"),Voices.ActiveCount(),2);
+        Voices.Update(*World,{},FVector::RightVector,0.f);
+        TestEqual(TEXT("Cancelling preview releases the voices"),Voices.ActiveCount(),0);
+    }
+    if (FParse::Param(FCommandLine::Get(),TEXT("HydroMapPIE")))
+    {
+        if (!GEditor || GEditor->IsPlaySessionInProgress() || !FApp::IsUnattended() ||
+            !FParse::Param(FCommandLine::Get(),TEXT("HydroMapSoundCheck")) || !FApp::CanEverRenderAudio())
+        {
+            AddError(TEXT("Use an isolated unattended editor with -HydroMapSoundCheck -EnableSound -MuteAudio"));
+            return false;
+        }
+        FRequestPlaySessionParams Request;
+        Request.GlobalMapOverride=TEXT("/DreamWorkshop/Demo/L_DreamTown");
+        GEditor->RequestPlaySession(Request);
+        auto Check=MakeShared<FMapPIECheck>();
+        ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,Check](){return Check->Tick(*this);}));
+        ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    }
+    return true;
+}
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHydroSoundTest,"DreamHydro.Lab.Sound",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 

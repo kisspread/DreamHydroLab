@@ -127,6 +127,36 @@ bool FHydroRiverConservationTest::RunTest(const FString& Parameters)
 	DreamHydro::RiverFlowTests::BakeSurvey(Repeat);
 	TestTrue(TEXT("deterministic output"), Repeat.Depth == Field.Depth && Repeat.Along == Field.Along &&
 		Repeat.Across == Field.Across && Repeat.Foam == Field.Foam && Repeat.Travel == Field.Travel);
+
+	// A straight, rectangular channel has no transverse jet when inflow
+	// is supplied over the whole section. Compare the integrated transit
+	// distance against a trapezoidal integral of area / discharge.
+	TArray<float> Depth, Profile;
+	Depth.Init(.5f,17*9);
+	Profile.Init(1.f,17);
+	Field.Bake(17,9,4.f,2.f,1.f,Depth,{});
+	Repeat.BakeProfile(17,9,4.f,2.f,Profile,Depth,{});
+	TestTrue(TEXT("Constant profile is identical to the original solver"),
+		Repeat.Depth==Field.Depth && Repeat.Along==Field.Along && Repeat.Across==Field.Across &&
+		Repeat.Foam==Field.Foam && Repeat.Travel==Field.Travel);
+	for (int32 I=0; I<Profile.Num(); ++I)
+		Profile[I]+=FMath::SmoothStep(4.f,12.f,float(I));
+	Repeat.BakeProfile(17,9,4.f,2.f,Profile,Depth,{});
+	if (!TestTrue(TEXT("Tributary profile accepted"),Repeat.bOpen && Repeat.Travel.Num()==17)) return false;
+	double Travel=0.;
+	for (int32 I=1; I<Profile.Num(); ++I)
+	{
+		Travel+=.52*.25*.5*(1./Profile[I-1]+1./Profile[I]);
+		TestNearlyEqual(TEXT("Integrated phase stays continuous"),double(Repeat.Travel[I]),Travel,1.e-6);
+	}
+	TestTrue(TEXT("Uniform inflow avoids spurious lateral current"),
+		!Repeat.Across.ContainsByPredicate([](float V){return FMath::Abs(V)>.00001f;}));
+	Profile[8]=-1.f;
+	Repeat.BakeProfile(17,9,4.f,2.f,Profile,Depth,{});
+	TestFalse(TEXT("Negative profile rejected"),Repeat.bOpen || Repeat.Rows!=0);
+	Profile.Pop();
+	Repeat.BakeProfile(17,9,4.f,2.f,Profile,Depth,{});
+	TestFalse(TEXT("Incomplete profile rejected"),Repeat.bOpen || Repeat.Rows!=0);
 	return true;
 }
 

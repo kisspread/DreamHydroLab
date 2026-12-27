@@ -208,14 +208,17 @@ namespace DreamHydro::RiverFlow
 
 	// Split one supplied discharge at every section. Cumulative discharge at cell centres
 	// gives the stream function for the lateral velocity, including around split flow.
-	static bool DivideDischarge(FHydroRiverFlow& Field, const FGrid& Grid, double Flow)
+	static bool DivideDischarge(FHydroRiverFlow& Field, const FGrid& Grid, double BaseFlow,
+		TConstArrayView<float> Profile)
 	{
 		TArray<double> Share;
 		Share.SetNumUninitialized(Field.Depth.Num());
 		double PreviousArea = 0.0;
+		double PreviousFlow = 0.0;
 		double Distance = 0.0;
 		for (int32 Row = 0; Row < Field.Rows; ++Row)
 		{
+			const double Flow = Profile.IsEmpty() ? BaseFlow : double(Profile[Row]);
 			const int32 Start = Row * Field.Columns;
 			double Flux = 0.0;
 			double Area = 0.0;
@@ -235,16 +238,26 @@ namespace DreamHydro::RiverFlow
 			for (int32 At = Start; At < Start + Field.Columns; ++At)
 			{
 				Field.Along[At] = Field.Depth[At] > 0.f ? float(Field.Along[At] * Scale) : 0.f;
-				Share[At] *= Scale;
+				// With tributaries the total changes between sections. Normalise
+				// first, so injecting water doesn't create a fictitious transverse
+				// jet at one bank of an otherwise straight, uniform channel.
+				Share[At] *= Profile.IsEmpty() ? Scale : 1.0 / Flux;
 			}
 			if (Row > 0 && Flow > 0.0)
 			{
-				Distance += Field.PatternSpeed * (Grid.S[Row] - Grid.S[Row - 1]) * (Area + PreviousArea) / (2.0 * Flow);
-				Field.Travel[Row] = float(Distance);
+				const double Step = Field.PatternSpeed * (Grid.S[Row] - Grid.S[Row - 1]);
+				if (PreviousFlow == Flow)
+					Distance += Step * (Area + PreviousArea) / (2.0 * Flow);
+				else if (PreviousFlow > 0.0)
+					Distance += Step * 0.5 * (PreviousArea / PreviousFlow + Area / Flow);
+				else
+					Distance += Step * Area / Flow;
 			}
+			Field.Travel[Row] = float(Distance);
 			PreviousArea = Area;
+			PreviousFlow = Flow;
 		}
-		if (Flow == 0.0)
+		if (Profile.IsEmpty() && BaseFlow == 0.0)
 		{
 			return true;
 		}
@@ -259,7 +272,8 @@ namespace DreamHydro::RiverFlow
 				const double U = Field.Along[At];
 				if (U > 0.0)
 				{
-					const double Change = (Share[B * Field.Columns + Col] - Share[A * Field.Columns + Col]) / DS;
+					const double Scale = Profile.IsEmpty() ? 1.0 : double(Profile[Row]);
+					const double Change = Scale * (Share[B * Field.Columns + Col] - Share[A * Field.Columns + Col]) / DS;
 					Field.Across[At] = float(FMath::Clamp(-Change / Field.Depth[At], -U, U));
 				}
 			}
@@ -267,11 +281,19 @@ namespace DreamHydro::RiverFlow
 		return true;
 	}
 
-	static void RestoreDischarge(FHydroRiverFlow& Field, const FGrid& Grid, double Flow, const TArray<float>& VortexCross)
+	static void RestoreDischarge(FHydroRiverFlow& Field, const FGrid& Grid, double BaseFlow,
+		TConstArrayView<float> Profile, const TArray<float>& VortexCross)
 	{
 		for (int32 Row = 0; Row < Field.Rows; ++Row)
 		{
 			const int32 Start = Row * Field.Columns;
+			const double Flow = Profile.IsEmpty() ? BaseFlow : double(Profile[Row]);
+			if (Flow == 0.0)
+			{
+				for (int32 K=Start; K<Start+Field.Columns; ++K)
+					Field.Along[K] = Field.Across[K] = Field.Foam[K] = 0.f;
+				continue;
+			}
 			double Flux = 0.0;
 			double Area = 0.0;
 			for (int32 At = Start; At < Start + Field.Columns; ++At)
@@ -298,6 +320,28 @@ namespace DreamHydro::RiverFlow
 
 void FHydroRiverFlow::Bake(int32 InRows, int32 InColumns, float LengthM, float WidthM, float FlowM3s,
 	const TArray<float>& BedDepthM, const TArray<FHydroRiverStone>& Stones)
+{
+	BakeInternal(InRows, InColumns, LengthM, WidthM, FlowM3s, {}, BedDepthM, Stones);
+}
+
+void FHydroRiverFlow::BakeProfile(int32 InRows, int32 InColumns, float LengthM, float WidthM,
+	TConstArrayView<float> SectionM3s, const TArray<float>& BedDepthM,
+	const TArray<FHydroRiverStone>& Stones)
+{
+	if (InRows < 2 || SectionM3s.Num() != InRows ||
+		SectionM3s.ContainsByPredicate([](float Q){return !FMath::IsFinite(Q) || Q<0.f;}))
+	{
+		*this = FHydroRiverFlow();
+		return;
+	}
+	const float Base = SectionM3s[0];
+	if (!SectionM3s.ContainsByPredicate([Base](float Q){return Q != Base;}))
+		SectionM3s = {};
+	BakeInternal(InRows, InColumns, LengthM, WidthM, Base, SectionM3s, BedDepthM, Stones);
+}
+
+void FHydroRiverFlow::BakeInternal(int32 InRows, int32 InColumns, float LengthM, float WidthM, float FlowM3s,
+	TConstArrayView<float> SectionM3s, const TArray<float>& BedDepthM, const TArray<FHydroRiverStone>& Stones)
 {
 	using namespace DreamHydro::RiverFlow;
 	if (InRows < 2 || InColumns < 3 || int64(InRows) * InColumns != BedDepthM.Num() ||
@@ -352,14 +396,14 @@ void FHydroRiverFlow::Bake(int32 InRows, int32 InColumns, float LengthM, float W
 	{
 		Section.ApplyResistance(*this, Grid);
 	}
-	bOpen = DivideDischarge(*this, Grid, FlowM3s);
+	bOpen = DivideDischarge(*this, Grid, FlowM3s, SectionM3s);
 	if (!bOpen)
 	{
 		Along.Init(0.f, Count);
 		Travel.Init(0.f, Rows);
 		return;
 	}
-	if (FlowM3s == 0.f || Sections.IsEmpty())
+	if ((FlowM3s == 0.f && SectionM3s.IsEmpty()) || Sections.IsEmpty())
 	{
 		return;
 	}
@@ -370,5 +414,5 @@ void FHydroRiverFlow::Bake(int32 InRows, int32 InColumns, float LengthM, float W
 	{
 		Section.AddWake(*this, Grid, VortexCross);
 	}
-	RestoreDischarge(*this, Grid, FlowM3s, VortexCross);
+	RestoreDischarge(*this, Grid, FlowM3s, SectionM3s, VortexCross);
 }
