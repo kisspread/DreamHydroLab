@@ -1,0 +1,122 @@
+// Local aerated volume, 96 downstream by 129 across by 16 layers.
+// Channel = (downstream m/s, across m/s, water depth m, reserved).
+// Jets = (landing station in cells, energy, downstream m/s, downward m/s).
+pipeline Plunge {
+    input Channel:buffer<float4>(capacity=12384);
+    input Jets:buffer<float4>(capacity=129);
+    // Bilinear impulse doses integrated over one simulation step, not rates.
+    input Returns:buffer<float>(capacity=12384);
+    state Foam:buffer<float>(capacity=12384);
+    temp Raft:buffer<float>(capacity=12384);
+    param Delta:float=0.016667;
+    param Time:float=0;
+    param Restart:float=1;
+    state Bubbles:buffer<float>(capacity=198144);
+    temp Next:buffer<float>(capacity=198144);
+    state Light:texture2d<half4>(size=(96,129));
+
+    hlslfun Drift {
+        threads=(128,1,1);
+        read Bed:buffer<float4>; read Impact:buffer<float4>;
+        read History:buffer<float>; write Advected:buffer<float>;
+        read Splash:buffer<float>;
+        param Dt:float; param T:float; param Reset:float;
+        hlsl="""
+            uint i=Index%96, j=(Index/96)%129, k=Index/12384;
+            float4 flow=Bed[Index%12384];
+            float z=(k+.5)*.05;
+            if(z>flow.z){Advected[Index]=0;return;}
+            float4 jet=Impact[j];
+            float dx=(i-jet.x)*.06764706, y=(j+.5)*.07131783;
+            float power=saturate(.075*jet.y);
+            float radius=.15+z*.35;
+            float axis=dx-z*jet.z/max(1.,jet.w);
+            float core=power*exp(-axis*axis/(radius*radius));
+            float eddy=sin(9.*dx+6.*y-5.*T)*sin(13.*y+z*9.+3.7*T);
+            float3 v=float3(flow.xy,-.34);
+            v.x+=.31*core*jet.z+.36*power*exp(-abs(dx))+.14*eddy;
+            v.y+=.24*eddy+.1*sin(13.*dx+T*4.);
+            v.z+=core*jet.w*.32*exp(-2.7*z)+.12*eddy;
+            float3 p=float3(i,j,k)-Dt*v*float3(340./23.,129./9.2,20.);
+            float old=0;
+            if(Reset<.5 && all(p>=0) && all(p<float3(96,129,16))){
+                uint3 a=uint3(p);
+                float3 f=frac(p);
+                [unroll] for(uint n=0;n<8;++n){
+                    uint3 b=uint3(n&1,(n>>1)&1,n>>2);
+                    uint3 c=min(a+b,uint3(95,128,15));
+                    float3 w=lerp(1-f,f,float3(b));
+                    old+=History[c.x+96*c.y+12384*c.z]*w.x*w.y*w.z;
+                }
+            }
+            float feed=core*exp(-8.*z)*(24.+11.*eddy);
+            float dose=Splash[Index%12384]*exp(-z*15.);
+            Advected[Index]=saturate(lerp(old*exp(-Dt*1.12),1.,1.-exp(-Dt*feed-dose)));
+        """;
+    }
+
+    // Convert upward bubble flux into floating foam and carry it down the pool.
+    // Keep the previous surface in a different buffer to avoid neighbour races.
+    hlslfun SurfaceDrift {
+        threads=(128,1,1);
+        read Bed:buffer<float4>; read Impact:buffer<float4>;
+        read Air:buffer<float>; read Film:buffer<float>; read Splash:buffer<float>;
+        write Cover:buffer<float>;
+        param Dt:float; param T:float; param Reset:float;
+        hlsl="""
+            float4 bed=Bed[Index];
+            if(bed.z<.025){Cover[Index]=0;return;}
+            uint i=Index%96, j=Index/96;
+            float4 jet=Impact[j];
+            float dx=(i-jet.x)*.06764706, y=(j+.5)*.07131783;
+            float power=saturate(.075*jet.y);
+            float core=power*exp(-dx*dx/.026);
+            float eddy=sin(9.*dx+6.*y-5.*T)*sin(13.*y+3.7*T);
+            float2 speed=bed.xy+float2(.36*power*exp(-abs(dx))+.14*eddy,.24*eddy+.1*sin(13.*dx+4.*T));
+            float2 p=float2(i,j)-speed*Dt*float2(340./23.,129./9.2);
+            float prev=0;
+            if(Reset<.5 && all(p>=0) && all(p<float2(96,129))){
+                uint2 a=uint2(p);
+                float2 f=frac(p);
+                [unroll] for(uint n=0;n<4;++n){
+                    uint2 b=uint2(n&1,n>>1);
+                    uint2 c=min(a+b,uint2(95,128));
+                    float2 w=lerp(1-f,f,float2(b));
+                    prev+=Film[c.x+96*c.y]*w.x*w.y;
+                }
+            }
+            // Positive depth is down. Under a strong jet bubbles are drawn in
+            // again instead of emerging. Surface advection removes spent foam.
+            float rise=max(0.,.34-.12*eddy-.32*core*jet.w);
+            float bloom=Air[Index]*rise/.05;
+            float loss=.88+1.7*core+.3*abs(eddy);
+            float dose=Dt*bloom+.39*Splash[Index];
+            Cover[Index]=saturate(lerp(prev*exp(-Dt*loss),1.,1.-exp(-dose)));
+        """;
+    }
+
+    hlslfun Integrate {
+        threads=(8,8,1);
+        read Air:buffer<float>; write History:buffer<float>;
+        read Cover:buffer<float>; write Film:buffer<float>;
+        write Scatter:texture2d<half4>;
+        hlsl="""
+            uint base=Cell.x+96*Cell.y;
+            float shallow=0,deep=0;
+            [unroll] for(uint k=0;k<16;++k){
+                uint n=base+12384*k;
+                float a=Air[n];
+                History[n]=a;
+                shallow+=k<4?a:0;
+                deep+=k>=4?a:0;
+            }
+            Film[base]=Cover[base];
+            Scatter[Cell]=float4(1.-exp(-.46*shallow),1.-exp(-.26*deep),Air[base],Cover[base]);
+        """;
+    }
+    on tick {
+        pass Move { run=Drift; over=elements(Next); Bed=Channel; Impact=Jets; History=Bubbles; Advected=Next; Splash=Returns; Dt=Delta; T=Time; Reset=Restart; }
+        pass Surface { run=SurfaceDrift; over=elements(Raft); Bed=Channel; Impact=Jets; Air=Next; Film=Foam; Splash=Returns; Cover=Raft; Dt=Delta; T=Time; Reset=Restart; }
+        pass Resolve { run=Integrate; over=elements(Light); Air=Next; History=Bubbles; Cover=Raft; Film=Foam; Scatter=Light; }
+    }
+}

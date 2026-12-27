@@ -13,9 +13,9 @@ namespace
 
 bool FHydroLabWind::Open(bool bStream, FString& Error)
 {
-    const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("DreamHydro"));
-    if (!Plugin) { Error = TEXT("Missing DreamHydro"); return false; }
-    const FString Path = FPaths::ProjectDir()/TEXT("DreamSource/Compute/Shared/Wind.bin");
+    const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("DreamHydroLab"));
+    if (!Plugin) { Error = TEXT("Missing DreamHydroLab"); return false; }
+    const FString Path = Plugin->GetBaseDir()/TEXT("Resources/Wind.bin");
     if (!FFileHelper::LoadFileToArray(Samples, *Path) || Samples.Num()!=AtlasBytes)
     {
         Error = FString::Printf(TEXT("Missing or invalid atlas %s (%d bytes)"), *Path, Samples.Num());

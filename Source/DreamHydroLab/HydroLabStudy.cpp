@@ -152,6 +152,7 @@ AHydroLabStudy::AHydroLabStudy(){
     PP.AutoExposureApplyPhysicalCameraExposure=false;
     PP.bOverride_AutoExposureBias=true;
     PP.AutoExposureBias=0;
+    PP.bOverride_MotionBlurAmount=true; PP.MotionBlurAmount=0.f;
     PP.bOverride_BloomIntensity=true; PP.BloomIntensity=.21f;
     PP.bOverride_VignetteIntensity=true; PP.VignetteIntensity=.22f;
     auto Mesh=[this](const TCHAR* Name){
@@ -187,7 +188,12 @@ void AHydroLabStudy::BeginPlay(){
     Player=GetWorld()->GetFirstPlayerController();
     if(!Player)return;
     auto Material=[this](const TCHAR* Name){
-        auto* Base=LoadObject<UMaterialInterface>(nullptr,*FString::Printf(TEXT("/Game/Experiments/DreamHydroLab/M_HydroLab%s.M_HydroLab%s"),Name,Name));
+        auto* Base=LoadObject<UMaterialInterface>(nullptr,*FString::Printf(TEXT("/DreamHydroLab/Demo/M_HydroLab%s.M_HydroLab%s"),Name,Name));
+#if WITH_EDITOR
+        // A cold host can still be compiling the WPO shaders when the camera
+        // enters the wave. The fallback material cannot displace the rest mesh.
+        if(Base) Base->EnsureIsComplete();
+#endif
         return Base?UMaterialInstanceDynamic::Create(Base,this):nullptr;
     };
     WaterMat=Material(TEXT("Water"));BankMat=Material(TEXT("Bank"));SkyMat=Material(TEXT("Sky"));
@@ -325,7 +331,7 @@ void AHydroLabStudy::Select(int Id){
     for(auto& J:Jets)if(IsValid(J))J->DestroyComponent();
     Jets.Reset();
     if(Id==1||Id==2){
-        auto* FX=LoadObject<UNiagaraSystem>(nullptr,TEXT("/Game/Experiments/DreamHydroLab/NS_HydroLabMist.NS_HydroLabMist"));
+        auto* FX=LoadObject<UNiagaraSystem>(nullptr,TEXT("/DreamHydroLab/Demo/NS_HydroLabMist.NS_HydroLabMist"));
         for(int I=0;I<(Id==2?12:3);I++){
             static const FVector Splash[]={{-2.12,.68,.05},{-.48,-.79,.04},{2.54,.59,.07}};
             FVector At=Id==2?FVector(1.86,-3.65+I*.66,.03):Splash[I];

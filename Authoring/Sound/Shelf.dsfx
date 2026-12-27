@@ -1,0 +1,159 @@
+sound hydro.shelf
+# Live controls are supplied by the water simulation. Audition is editor-only.
+preview 12 s
+clock 100 Hz
+seed 42379 mulberry32
+input level range 0 1 default 0
+input depth range 0 1 default 0
+input panHit range -1 1 default 0
+# Positive frost and crack describe sheet ice. Negative pulses mark
+# glacier detachment and water contact respectively.
+input frost range -1 1 default 0
+input strain range 0 1 default 0
+input crack range -1 1 default 0
+input canopy range 0 1 default 0
+input wind range 0 1 default 0
+audition {
+  level=.84
+  canopy=if(time<3,.69,0)
+  wind=.27
+  frost=if(time>8 && time<8.05,-.84,0)
+  crack=if(time>4 && time<4.06,.9,if(time>8.43 && time<8.49,-.92,0))
+  depth=clamp(time-9,0,1)
+}
+resources {
+  rock=buffer.brown_loop(3s,random=mulberry32,crossfadeFrames=4096,step=.02,level=3.5)
+  surf=buffer.pink(4.37s)
+  fine=buffer.white(3.19s)
+}
+bus bay {
+  sum=gain() -> ear=lowpass(cutoffHz=15600,q=.64) -> gate=gain(level=0) -> out=compressor(thresholdDb=-8,kneeDb=6,ratio=10,attackSeconds=.002,releaseSeconds=.19)
+  grove=gain(level=0) -> sum
+  noise(buffer=surf,playbackRate=.65) -> gustBand=bandpass(cutoffHz=545,q=1.12) -> breeze=gain(level=0) -> sky=pan(position=0) -> sum
+  noise(buffer=fine,playbackRate=.78) -> bandpass(cutoffHz=6500,q=1.19) -> leaves=gain(level=0) -> sky
+  noise(buffer=surf,offset=3.18) -> iceBand=bandpass(cutoffHz=810,q=13) -> groan=gain(level=0) -> sky
+  noise(buffer=surf,offset=.44) -> stressBand=bandpass(cutoffHz=255,q=15) -> strainTail=gain(level=0) -> sky
+}
+# Two sharp, inharmonic bands and short branching chips. No tonal decay.
+voice edge[1] {
+  shot=noise(buffer=fine,offset=2.14) -> bandpass(cutoffHz=4290,q=.61) -> split=gain(level=0) -> spot=pan(position=0) -> bay.sum
+  snap=noise(buffer=surf,offset=1.42) -> bandpass(cutoffHz=1490,q=.91) -> bite=gain(level=0) -> spot
+}
+voice mass[1] {
+  bass=noise(buffer=rock,offset=.76) -> highpass(cutoffHz=31,q=.64) -> lowpass(cutoffHz=106,q=.94) -> rumble=gain(level=0) -> bed=pan(position=0) -> bay.sum
+  rubble=noise(buffer=rock,playbackRate=1.69,offset=1.15) -> bandpass(cutoffHz=137,q=.94) -> grind=gain(level=0) -> bed
+  sub=sine(hz=62) -> weight=gain(level=0) -> bed
+  wall=noise(buffer=surf,offset=.75) -> bandpass(cutoffHz=244,q=.86) -> slam=gain(level=0) -> bed
+}
+voice crackle[7] {
+  spray=noise(buffer=fine,offset=.154) -> resonator=bandpass(cutoffHz=1500,q=2.8) -> amp=gain(level=0) -> pos=pan(position=0) -> bay.sum
+}
+voice reed[2] {
+  whistle=sine(hz=2080) -> fade=gain(level=0) -> loc=pan(position=0) -> bay.grove
+}
+voice shard[4] {
+  tone=sine(hz=975) -> amp=gain(level=0) -> pos=pan(position=0) -> bay.sum
+}
+memory { gust=1; windup=0; side=0; lastMass=0; strength=0; oldIce=0; pitch=0; ring=0; atTime=0; chip=0; strand=0; waitFor=0; callHz=0; bearing=0; cover=0 }
+start { all shard; all crackle; all reed; all edge; all mass }
+state idle { tick mix }
+rule mix {
+  gust=gust*.94+rand(.024,.096)
+  windup=.88+.11*sin(time*1.55)+.16*sin(time*.72)+.07*sin(time*3.09)
+  cover=max(0,frost)
+  side=clamp(.24*panHit+.36*sin(.8*time),-.84,.84)
+  bay.gate:level=target(level,.021) at now
+  bay.ear:cutoffHz=target(16200*pow(.034,depth),.045) at now
+  bay.breeze:level=target(.31*wind*windup*(1-.78*depth),.131) at now
+  bay.gustBand:cutoffHz=target(298+385*windup+230*canopy,.21) at now
+  bay.sky:position=target(side,.23) at now
+  # Pending calls may outlive a cut. Close their own bus outside the trees.
+  bay.grove:level=target(if(canopy>.17,1,0),.011) at now
+  bay.leaves:level=target(.031*canopy*gust*windup,.095) at now
+  bay.iceBand:cutoffHz=target(376+439*strain+81*sin(time*3.7),.071) at now
+  bay.groan:level=target((.06*cover+.41*strain)*windup,.053) at now
+  bay.stressBand:cutoffHz=target(161+162*strain,.061) at now
+  bay.strainTail:level=target(.21*cover*strain,.016) at now
+  waitFor=max(0,waitFor-.01)
+  if canopy>.17 && waitFor==0 && level>.04 && depth<.2 then reeds
+  if canopy<.17 then quiet
+  if cover>.01 && level>.04 && strain>.08 && rand(0,1)<.023*strain then flex
+  if level>.01 && crack>.1 && oldIce<=.1 then fracture
+  if level>.01 && frost<-.1 && lastMass>=-.1 then breakAway
+  if level>.01 && crack<-.1 && oldIce>=-.1 then waterImpact
+  lastMass=frost
+  oldIce=crack
+}
+# Distant paired whistles among reeds, never fired by submersion.
+rule quiet { waitFor=0 }
+rule reeds {
+  waitFor=rand(2.1,6.8)
+  callHz=rand(1810,2590)
+  bearing=rand(-.84,.84)
+  atTime=now+rand(.18,.47)
+  reed[0].loc:position=bearing at atTime
+  reed[0].whistle:hz=keyexp(0,callHz*.89,.039,callHz*1.12,.13,callHz) at atTime
+  reed[0].fade:level=line(0,0,.027,.014*canopy) at atTime
+  reed[0].fade:level=target(0,.035) at atTime+.041
+  atTime=atTime+rand(.125,.205)
+  reed[1].loc:position=bearing at atTime
+  reed[1].whistle:hz=keyexp(0,callHz,.044,callHz*1.15,.09,callHz*.91) at atTime
+  reed[1].fade:level=line(0,0,.023,.019*canopy) at atTime
+  reed[1].fade:level=target(0,.022) at atTime+.029
+}
+rule flex {
+  pitch=rand(390,650)
+  shard[ring].pos:position=rand(-.84,.84) at now
+  shard[ring].tone:hz=keyexp(0,pitch,.157,pitch*rand(.81,1.12)) at now
+  shard[ring].amp:level=line(0,0,.014,.023*strain) at now
+  shard[ring].amp:level=target(0,.064) at now+.014
+  ring=wrap(ring+1,4)
+}
+rule fracture {
+  edge[0].spot:position=panHit at now
+  edge[0].split:level=line(0,0,.00032,.73*crack) at now
+  edge[0].split:level=target(0,.0036) at now+.00032
+  edge[0].bite:level=line(0,0,.00048,2.2*crack) at now
+  edge[0].bite:level=target(0,.0048) at now+.00048
+  # A thinner branch snaps just behind the load front, within the same fracture.
+  edge[0].split:level=line(0,0,.0004,.35*crack) at now+.026
+  edge[0].split:level=target(0,.0024) at now+.0264
+  edge[0].bite:level=line(0,0,.00045,1.29*crack) at now+.026
+  edge[0].bite:level=target(0,.0036) at now+.02645
+  strand=0
+  repeat 7 then splinter
+}
+rule splinter {
+  atTime=now+.006+strand*.006+rand(0,.004)
+  crackle[chip].pos:position=clamp(panHit+rand(-.28,.28),-.9,.9) at atTime
+  crackle[chip].resonator:cutoffHz=rand(1800,7800) at atTime
+  crackle[chip].amp:level=line(0,0,.00025,rand(.6,1.1)*crack/(1+.35*strand)) at atTime
+  crackle[chip].amp:level=target(0,rand(.0018,.0043)) at atTime+.00025
+  chip=wrap(chip+1,7)
+  strand=strand+1
+}
+rule breakAway {
+  strength=-frost
+  mass[0].bed:position=panHit at now
+  mass[0].rumble:level=line(0,0,.022,1.31*strength) at now
+  mass[0].rumble:level=target(0,.142) at now+.022
+  mass[0].grind:level=line(0,0,.013,.72*strength) at now
+  mass[0].grind:level=target(0,.078) at now+.013
+  mass[0].sub:hz=keyexp(0,79,.121,46,.26,39) at now
+  mass[0].weight:level=line(0,0,.017,.26*strength) at now
+  mass[0].weight:level=target(0,.075) at now+.017
+}
+rule waterImpact {
+  strength=-crack
+  mass[0].bed:position=panHit at now
+  mass[0].slam:level=line(0,0,.006,2.01*strength) at now
+  mass[0].slam:level=target(0,.047) at now+.006
+  mass[0].rumble:level=line(0,0,.015,1.41*strength) at now
+  mass[0].rumble:level=target(0,.108) at now+.015
+  mass[0].grind:level=line(0,0,.007,1.12*strength) at now
+  mass[0].grind:level=target(0,.068) at now+.007
+  mass[0].sub:hz=keyexp(0,103,.056,62,.18,47) at now
+  mass[0].weight:level=line(0,0,.007,.19*strength) at now
+  mass[0].weight:level=target(0,.058) at now+.007
+}
+output bay.out

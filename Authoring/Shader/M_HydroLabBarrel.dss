@@ -1,0 +1,62 @@
+#pragma material(Domain = Surface, BlendMode = Masked, ShadingModel = Unlit, TwoSided = true, Backend = Graph)
+uniform float Phase = 0;
+/// @default /Engine/EngineResources/Black
+uniform Texture2D WaveMotion;
+
+/// @custom
+float3 BarrelLight(float3 p,float2 chart,float t)
+{
+    if(chart.y<0.) return float3(.76,.92,.97);
+    struct NoiseField {
+        float hash(float2 q) {
+            float3 v=frac(q.xyx*float3(.1031,.1030,.0973));
+            v+=dot(v,v.yzx+33.33); return frac((v.x+v.y)*v.z);
+        }
+        float n(float2 q) {
+            float2 i=floor(q),f=frac(q); f=f*f*(3-2*f);
+            return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
+        }
+        float fb(float2 q) {return n(q)*.54+n(q*2.08+12)*.26+n(q*4.3)*.13+n(q*9.02)*.07;}
+    } N;
+    float x=p.x;
+    float s=chart.y;
+    float film=s*11.-t*1.76;
+    float ripples=.58*sin(7.8*x+4.*film)+.29*cos(19.*x-12.*film)+.13*sin(x*38.+20.*film);
+    float feather=smoothstep(0.,1.,(.17-abs(s-.42))/.13);
+    float streak=.5+.5*sin(8.*film+2.37*ripples+x*3.);
+    float filigree=sin(33.*x+2.7*ripples+film*16.2)*cos(film*11.+7.*x);
+    float foam=saturate((feather+.24*streak+.28*ripples+.35*filigree-.74)*1.54);
+    float3 blue=lerp(float3(.005,.103,.138),float3(.018,.48,.53),saturate(.17+p.z*.42+.08*ripples));
+    float3 col=lerp(blue,float3(.83,.95,.97)*(.84+.14*ripples),foam);
+    col+=float3(.18,.34,.38)*exp(-pow(abs((s-.741)*21.),2.));
+    col+=float3(.061,.109,.152)*smoothstep(0.,1.,filigree*1.5)*smoothstep(0.,1.,(.74-s)*5.);
+    float2 q0=float2(x,s*11.)*float2(5.8,1.45)-float2(.28,2.4)*t;
+    float rope=N.fb(q0+N.n(q0*.55));
+    float filaments=N.fb(q0*float2(5.,2.4)+rope*2.);
+    float highlights=smoothstep(.58,.82,filaments*.64+rope*.43);
+    float haze=smoothstep(.13,.64,col.r);
+    float threads=N.fb(q0*float2(17.,3.7)+filaments*1.7+rope);
+    float lace=smoothstep(.48,.84,threads*.77+.34*filaments);
+    float spray=smoothstep(.41,.88,haze*.69+.36*rope+.25*threads);
+    col*=.45+.68*rope+.29*filaments+.11*threads;
+    col+=float3(.084,.232,.243)*lace*lace;
+    col=lerp(col,float3(.73,.94,.97)*(.4+.91*threads),spray*.63);
+    col+=highlights*float3(.19,.28,.29)*(.3+.8*haze);
+    col=lerp(col,float3(.83,.96,1.04),haze*smoothstep(.55,.82,rope)*.68);
+    // Air sheet pinches at re-entry. Broken islands decay outward from the lip.
+    float reentry=(1.-smoothstep(.03,.42,p.z))*smoothstep(.27,.4,s)*(1.-smoothstep(.56,.72,s));
+    float cells=N.fb(p.xy*float2(17.,24.)+float2(2.*rope,-4.6*t));
+    float pockets=smoothstep(.31,.64,cells+.23*filaments-.09);
+    return lerp(col,float3(.71,.91,.93)*(.57+cells*.83),reentry*pockets*.93);
+}
+
+/// @name Experiments/DreamHydroLab/M_HydroLabBarrel
+export void M_HydroLabBarrel(inout material m)
+{
+    float4 motion=WaveMotion.SampleLevel(UE.TexCoord(Index = 0),0);
+    m.WorldPositionOffset=motion.xyz*100.;
+    float3 pos=UE.WorldPosition();
+    float3 eye=UE.CameraPosition();
+    m.OpacityMask=step(-1.0,pos.z)+step(0.0,eye.z);
+    m.EmissiveColor=BarrelLight(pos*.01,UE.TexCoord(Index = 1),Phase);
+}

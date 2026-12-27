@@ -1,0 +1,45 @@
+#pragma material(Domain = Surface, BlendMode = Translucent, ShadingModel = Unlit, TwoSided = true, Backend = Graph)
+uniform float Phase = 0;
+uniform float Study = 2;
+
+// Sheet UVs are the lip station in metres and the particle age in seconds.
+// The advected texture lengthens together with each accelerating tongue.
+/// @custom
+float4 WaterfallVeil(float2 uv,float4 tint,float t,float s)
+{
+    struct Field {
+        float h(float2 p) {
+            float3 q=frac(p.xyx*float3(.1031,.1030,.0973));
+            q+=dot(q,q.yzx+33.33);
+            return frac((q.x+q.y)*q.z);
+        }
+        float n(float2 p) {
+            float2 i=floor(p),f=frac(p);
+            f=f*f*(3-2*f);
+            return lerp(lerp(h(i),h(i+float2(1,0)),f.x),lerp(h(i+float2(0,1)),h(i+1),f.x),f.y);
+        }
+    } N;
+    float2 q=float2(uv.x,t-uv.y);
+    float age=saturate(uv.y*1.56);
+    float clump=N.n(q*float2(6.8,4.35)+s);
+    float gather=N.n(q*float2(17.6,6.8)+float2(2.73*clump,.57*clump));
+    float fibre=N.n(q*float2(46,16)+float2(1.36*gather+2.23*clump,.75*gather));
+    float fleck=N.n(q*float2(105,42)+float2(3.86*fibre,1.47*gather));
+    float grain=dot(float3(gather,fibre,fleck),float3(.23,.44,.33));
+    float foam=smoothstep(.53,.89,grain+.24*age+.075*tint.g);
+    float sheen=smoothstep(.65,.88,fleck*.46+fibre*.54);
+    float3 col=tint.rgb*(.64+.54*grain+.19*clump);
+    col=lerp(col,float3(.82,.96,1.0)*(.73+.39*fleck),foam*.72);
+    col+=float3(.32,.41,.45)*sheen;
+    // Retain coverage at opaque tongues and feather only partially aerated margins.
+    float density=lerp(.63,1.09,smoothstep(.21,.73,grain+.19*foam));
+    float alpha=saturate(tint.a*lerp(density,1.0,smoothstep(.79,1.0,tint.a)));
+    return float4(col,alpha);
+}
+/// @name Experiments/DreamHydroLab/M_HydroLabCurtain
+export void M_HydroLabCurtain(inout material m)
+{
+    float4 veil=WaterfallVeil(UE.TexCoord(Index = 0),UE.VertexColor(),Phase,Study);
+    m.EmissiveColor=veil.rgb;
+    m.Opacity=veil.a;
+}

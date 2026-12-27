@@ -1,0 +1,59 @@
+// Peeling wave and ballistic spray. Profile coordinates adapted from WateryJS
+// src/surf-zone.js (MIT), copyright 2026 Max Liebscher and contributors.
+// One static table holds 139 spline stations and three float4s per spray source.
+// The host reads the vertex displacements only for the regression test.
+pipeline Barrel {
+    input Geometry:buffer<float4>(capacity=7489);
+    state Motion:texture2d<half4>(size=(512,128));
+    param Time:float=0;
+    hlslfun Roll {
+        threads=(8,8,1);
+        read Seeds:buffer<float4>;
+        write Positions:texture2d<half4>;
+        param T:float;
+        hlsl="""
+            uint id=Cell.x+512*Cell.y;
+            if(id>=47330){Positions[Cell]=0;return;}
+            bool sheet=id<37530;
+            uint j=sheet ? id%139 : (id-37530)/4;
+            float4 seed=sheet ? float4(0,0,0,0) : Seeds[139+3*j];
+            float age=sheet ? 0. : fmod(T+seed.x,.39);
+            float launch=T-age;
+            float u=2.*(id/139)/269.-1.;
+            float lead=sheet ? u*(8.+u*u*10.) : seed.y;
+            float travel=2.55*sin(.51*launch);
+            float x=-3.+travel+lead;
+            float fold=smoothstep(0.,1.,(7.-lead)*.29)*smoothstep(0.,1.,(lead+9.)*.37);
+            float drop=saturate(.79-.126*lead+.14*sin(1.65*launch-.92*x)+.024*sin(7.2*x+launch*3.8));
+            float crest=.32*sin(1.05*launch-.38*x)+.055*sin(1.16*x-.48*launch);
+            float height=1.63+.109*cos(x*1.47-launch*.72)+.034*sin(4.37*x+1.73*launch);
+            float s=sheet ? j/138. : seed.z;
+            float4 station=sheet ? Seeds[j] : Seeds[140+3*j];
+            float d=(s-.5)*7.2;
+            float bell=exp(-pow(abs((d+.92)/1.44),2.));
+            float y=crest+height*lerp(d+.14*bell,station.x+.318*station.z*drop,fold);
+            float z=height*lerp(.96*bell,max(0.,station.y-.512*station.z*drop*drop),fold*fold*fold*fold);
+            if(sheet){
+                float film=s*11.-T*1.76;
+                float ripples=.58*sin(7.8*x+4.*film)+.29*cos(19.*x-12.*film)+.13*sin(x*38.+20.*film);
+                float feather=smoothstep(0.,1.,(.17-abs(s-.42))/.13);
+                float lace=sin(33.*x+2.7*ripples+film*16.2)*cos(film*11.+7.*x);
+                float cut=smoothstep(0.,1.,(abs(lead)-10.)/7.);
+                z+=.063*(ripples+lace*.5)*feather-.041-cut*2.1;
+                Positions[Cell]=float4(travel,y-d*1.63,z-.96*bell*1.63,feather*drop);
+            }else{
+                bool splash=(j%3)!=0;
+                float3 velocity=Seeds[141+3*j].xyz;
+                float3 p=float3(travel,y,splash?.056:z)+velocity*age;
+                p.z-=4.905*age*age;
+                float3 tail=(velocity-float3(0,0,9.81*age))*seed.w;
+                float3 side=float3(seed.w,seed.w,0.);
+                uint corner=(id-37530)%4;
+                float3 edge=corner==0 ? -tail : (corner==1 ? side : (corner==2 ? tail : -side));
+                bool live=p.z>=0. && drop>=(splash?.63:.32);
+                Positions[Cell]=float4(live?p+edge:float3(0.,0.,-1.),live?1.:0.);
+            }
+        """;
+    }
+    on tick { pass Curl { run=Roll; over=elements(Motion); Seeds=Geometry; Positions=Motion; T=Time; } }
+}

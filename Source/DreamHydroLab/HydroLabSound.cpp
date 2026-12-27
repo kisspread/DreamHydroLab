@@ -26,6 +26,12 @@ namespace HydroMix
     constexpr int Layers=3;
     const TCHAR* const Graphs[Layers]={TEXT("hydro.coastline"),TEXT("hydro.runnels"),TEXT("hydro.shelf")};
 
+    FString SoundPackage(int Index)
+    {
+        const FString Generated=DreamSFX::V2::GraphPackageName(FName(Graphs[Index]));
+        return FString(TEXT("/DreamHydroLab/Audio/"))+FPaths::GetCleanFilename(Generated);
+    }
+
     float Unit(float X){return FMath::Clamp(X,0.f,1.f);}
     float Pan(FVector ToSource,FVector Right){
         return FMath::Clamp(float(ToSource.Dot(Right)/FMath::Max(1.,ToSource.Size())),-.88f,.88f);
@@ -390,7 +396,7 @@ void FHydroLabSound::Open(AHydroLabStudy& Study,UCameraComponent& View,bool Film
     S.Film=Film;
     S.Muted=FParse::Param(FCommandLine::Get(),TEXT("HydroMute"));
     for(int I=0;I<HydroMix::Layers;++I){
-        const FString Path=DreamSFX::V2::GraphPackageName(FName(HydroMix::Graphs[I]));
+        const FString Path=HydroMix::SoundPackage(I);
         auto* Sound=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
         const auto* Asset=Sound?FindObjectFast<UDreamSFXGraphAsset>(Sound,TEXT("DreamSFXGraph")):nullptr;
         if(!Asset || !Asset->GetGraph()){S.Fault(TEXT("Missing graph ")+Path);return;}
@@ -505,7 +511,7 @@ bool FHydroSoundTest::RunTest(const FString&)
     TestTrue(TEXT("Mass lands first, then spray"),Impact.Landing>.5f && Impact.Foam<.03f && Plume.Foam>.6f);
     TArray<FDreamSFXValue> Values;
     for(int I=0;I<Layers;++I){
-        const FString Path=DreamSFX::V2::GraphPackageName(FName(Graphs[I]));
+        const FString Path=SoundPackage(I);
         auto* Source=LoadObject<USoundBase>(nullptr,*(Path+TEXT(".")+FPaths::GetCleanFilename(Path)));
         const auto* Asset=Source?FindObjectFast<UDreamSFXGraphAsset>(Source,TEXT("DreamSFXGraph")):nullptr;
         if(!TestTrue(TEXT("Cookable graph"),Asset && Asset->GetGraph())) return false;

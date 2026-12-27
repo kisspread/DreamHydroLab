@@ -12,7 +12,7 @@ public class DreamHydroLab : ModuleRules
             "DreamComputeShader", "DreamGUI", "Niagara",
             "ProceduralMeshComponent", "InputCore", "RenderCore", "RHI", "Projects"
         });
-        RuntimeDependencies.Add("$(ProjectDir)/DreamSource/Compute/Shared/Wind.bin", StagedFileType.NonUFS);
+        RuntimeDependencies.Add("$(PluginDir)/Resources/Wind.bin", StagedFileType.NonUFS);
 
         // Only the optional lab adapter knows about the sound plugin.
         string FieldHeader = Path.Combine(EngineDirectory, "Plugins", "Marketplace", "DreamSFX",

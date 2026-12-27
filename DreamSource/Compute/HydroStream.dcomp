@@ -1,0 +1,25 @@
+pipeline HydroStream {
+    input Packed:buffer<uint>(capacity=98304);
+    param Slow:float=0;
+    param ShortWave:float=0;
+    param Fine:float=0;
+    state Atlas:texture2d<half4>(size=(128,384));
+    hlslfun Interpolate {
+        threads=(8,8,1);
+        param A:float; param B:float; param C:float;
+        read Samples:buffer<uint>;
+        write Field:texture2d<half4>;
+        hlsl="""
+            uint band=Cell.y/128;
+            uint i=band*32768+(Cell.y%128)*128+Cell.x;
+            uint k=Samples[i], l=Samples[i+16384];
+            float4 x=float4(k&255,(k>>8)&255,(k>>16)&255,k>>24);
+            float4 y=float4(l&255,(l>>8)&255,(l>>16)&255,l>>24);
+            float4 val=lerp(x,y,band==0?A:(band==1?B:C));
+            Field[Cell]=float4((val.xy-128)/346,(val.z-128)/(band==0?700:(band==1?5600:8000)),val.w/52);
+        """;
+    }
+    on tick {
+        pass WaveField {run=Interpolate; over=elements(Atlas); Samples=Packed; Field=Atlas; A=Slow; B=ShortWave; C=Fine;}
+    }
+}

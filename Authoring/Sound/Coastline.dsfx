@@ -1,0 +1,65 @@
+sound hydro.coastline
+# Live controls are supplied by the water simulation. Audition is editor-only.
+preview 12 s
+clock 100 Hz
+seed 783391 mulberry32
+input level range 0 1 default 0
+input depth range 0 1 default 0
+input body range 0 1 default 0
+input current range 0 1 default 0
+input foam range 0 1 default 0
+input wash range 0 1 default 0
+input panWater range -1 1 default 0
+input hit range 0 1 default 0
+audition {
+  level=.84
+  body=.38
+  current=.3
+  foam=.45
+  wash=.33+.28*sin(2*time)
+  hit=max(0,sin(2*time))^13
+  depth=clamp(time-9,0,1)
+}
+resources {
+  deep=buffer.brown_loop(4.71s,random=mulberry32,crossfadeFrames=4096,step=.02,level=3.5)
+  surf=buffer.pink(4.37s)
+  fine=buffer.white(3.19s)
+}
+bus bay {
+  sum=gain() -> ear=lowpass(cutoffHz=15600,q=.64) -> gate=gain(level=0) -> out=compressor(thresholdDb=-8,kneeDb=6,ratio=10,attackSeconds=.002,releaseSeconds=.19)
+  noise(buffer=deep) -> highpass(cutoffHz=42,q=.62) -> hollow=lowpass(cutoffHz=160,q=.75) -> weight=gain(level=0) -> sum
+  noise(buffer=surf,offset=.79) -> throat=bandpass(cutoffHz=400,q=.72) -> flow=gain(level=0) -> centre=pan(position=0) -> sum
+  noise(buffer=fine,offset=.81) -> mist=bandpass(cutoffHz=3500,q=.64) -> spray=gain(level=0) -> centre
+  noise(buffer=surf,playbackRate=.83,offset=1.24) -> bandpass(cutoffHz=840,q=.63) -> west=gain(level=0) -> pan(position=-.8) -> sum
+  noise(buffer=surf,playbackRate=1.24,offset=2.34) -> bandpass(cutoffHz=950,q=.68) -> east=gain(level=0) -> pan(position=.8) -> sum
+  noise(buffer=fine,playbackRate=.91,offset=1.56) -> bandpass(cutoffHz=5100,q=.76) -> fizz=gain(level=0) -> sum
+  noise(buffer=deep,playbackRate=1.28,offset=.62) -> bandpass(cutoffHz=152,q=.97) -> wall=gain(level=0) -> spot=pan(position=0) -> sum
+  noise(buffer=surf,playbackRate=.94,offset=2.77) -> bandpass(cutoffHz=265,q=.85) -> slap=gain(level=0) -> spot
+  noise(buffer=fine,playbackRate=1.3,offset=.17) -> bandpass(cutoffHz=2150,q=.5) -> crown=gain(level=0) -> spot
+}
+memory { gust=1; eddy=1; force=0; returnFlow=0; density=0 }
+state idle { tick mix }
+rule mix {
+  gust=gust*.94+rand(.024,.096)
+  eddy=eddy*.76+rand(.06,.42)
+  force=if(level==0,0,max(hit,force*.917))
+  returnFlow=if(level==0,0,returnFlow+(.84*wash+.46*force-returnFlow)*.026)
+  density=clamp(foam+.38*returnFlow+.35*force,0,1)
+  bay.gate:level=target(level,.021) at now
+  bay.ear:cutoffHz=target(16200*pow(.034,depth),.045) at now
+  bay.weight:level=target((body*.38+.19*force+.08*returnFlow+.11*depth)*gust,.071) at now
+  bay.hollow:cutoffHz=target(122+124*current+82*body,.072) at now
+  bay.flow:level=target((.68*current+.33*wash+.24*force)*gust,.038) at now
+  bay.throat:cutoffHz=target(274+318*foam+130*current,.053) at now
+  bay.spray:level=target((.155*foam+.047*force)*eddy,.024) at now
+  bay.mist:cutoffHz=target(1410+4320*foam,.063) at now
+  bay.west:level=target((.29*density+.24*returnFlow)*(.91+.23*sin(time*2.32)-.23*panWater),.053) at now
+  bay.east:level=target((.31*density+.21*returnFlow)*(.89+.22*sin(time*2.91)+.23*panWater),.058) at now
+  bay.fizz:level=target((.046*density+.036*wash)*eddy,.037) at now
+  bay.centre:position=target(panWater,.039) at now
+  bay.spot:position=target(panWater,.013) at now
+  bay.wall:level=target(.92*force,.006) at now
+  bay.slap:level=target(1.16*force,.009) at now
+  bay.crown:level=target(.146*force,.009) at now
+}
+output bay.out

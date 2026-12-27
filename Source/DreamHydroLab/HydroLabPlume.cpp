@@ -15,8 +15,8 @@ bool FHydroLabPlume::Step(const FHydroLabCurrent& Pool, UTextureRenderTarget2D* 
     if (LastTime.IsSet() && Pool.Clock==LastTime.GetValue()) return true;
     if (!Pipeline.GetPlan())
     {
-        const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("DreamHydro"));
-        if (!Plugin) { Error=TEXT("Missing DreamHydro"); return false; }
+        const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("DreamHydroLab"));
+        if (!Plugin) { Error=TEXT("Missing DreamHydroLab"); return false; }
         if (!Pipeline.LoadSharedFile(Plugin->GetBaseDir()/TEXT("DreamSource/Compute/Plunge.dcomp"),Error))
             return false;
     }

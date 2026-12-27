@@ -1,0 +1,24 @@
+System(Name="Experiments/DreamHydroLab/NS_HydroLabMist", Root="Game")
+{
+ Settings = { FixedBounds=box(-250,-250,-60,250,250,300); }
+ Emitter Spray {
+  Settings = {SimTarget=CPU; Determinism=true; RandomSeed=6138; AllocationMode=Fixed; PreAllocationCount=128;}
+  EmitterUpdate = {
+   EmitterState(LifeCycleMode=Self,LoopBehavior=Infinite);
+   SpawnRate(SpawnRate=98.0);
+  }
+  ParticleSpawn = {
+   Spawn/Initialization/V2/InitializeParticle(LifetimeMode=Random,LifetimeMin=0.28,LifetimeMax=0.78,
+    SpriteSizeMode=RandomUniform,UniformSpriteSizeMin=0.7,UniformSpriteSizeMax=3.4);
+   SystemLocation();
+   AddVelocityInCone(ConeAngle=51.0,VelocityStrength=RandomRangeFloat(Minimum=100.0,Maximum=315.0));
+  }
+  ParticleUpdate = {
+   ParticleState();
+   GravityForce(Gravity=(0,0,-770));
+   SolveForcesAndVelocity();
+   Color Particles.Color = hlsl {float4(0.67,0.92,1.0,0.6*saturate(1.0-Particles.NormalizedAge))};
+  }
+  SpriteRenderer Core { Alignment=VelocityAligned; FacingMode=FaceCamera; SortMode=ViewDepth; }
+ }
+}

@@ -1,0 +1,67 @@
+#pragma material(Domain = Surface, BlendMode = Opaque, ShadingModel = Unlit, TwoSided = true, Backend = Graph)
+uniform float Study = 0;
+uniform float Phase = 0;
+uniform float LensDepth = -1;
+uniform float LensHeight = 100;
+uniform float NearM = .1;
+uniform float LensDx = 0;
+uniform float LensDy = 0;
+
+/// @custom
+float3 Atmosphere(float s,float t,float lensDepth,float lensHeight,float nearPlane,float eyeHeight,float2 gradient)
+{
+    struct NoiseField {
+        float hash(float2 p) {
+            float3 v=frac(p.xyx*float3(.1031,.1030,.0973));
+            v+=dot(v,v.yzx+33.33); return frac((v.x+v.y)*v.z);
+        }
+        float n(float2 p) {
+            float2 i=floor(p),f=frac(p); f=f*f*(3-2*f);
+            return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
+        }
+        float fb(float2 p) {return n(p)*.54+n(p*2.08+12)*.26+n(p*4.3)*.13+n(p*9.02)*.07;}
+    } N;
+    float3 d=-normalize(Parameters.CameraVector);
+    float3 sun=normalize(s<.5?float3(1,-.24,.2):(s>3.5&&s<4.5?float3(1,.46,.3):float3(.62,-.47,.68)));
+    if(s>5.5) sun=normalize(s<7.5?float3(.69,-.48,.77):(s<8.5?float3(1,.13,.239):
+        (s<9.5?float3(.78,.31,.53):(s<10.5?float3(1,-.32,.14):float3(1,.38,.092)))));
+    float3 zen=s<.5?float3(.049,.043,.246):(s>4.5?float3(.095,.24,.42):float3(.012,.135,.425));
+    float3 rim=s<.5?float3(1,.42,.36):(s>3.5?float3(.63,.8,.93):float3(.58,.85,1));
+    if(s>5.5){
+        if(s<7.5){zen=float3(.009,.166,.505);rim=float3(.61,.899,1.08);}
+        else if(s<8.5){zen=float3(.058,.194,.394);rim=float3(1.41,.61,.25);}
+        else if(s<9.5){zen=float3(.052,.284,.438);rim=float3(.92,.962,.76);}
+        else if(s<10.5){zen=float3(.045,.096,.235);rim=float3(1.24,.56,.32);}
+        else{zen=float3(.118,.057,.244);rim=float3(1.44,.321,.147);}
+    }
+    float h=max(0,d.z);
+    float3 col=lerp(rim,zen,saturate(pow(h,.64)*1.44));
+    float2 uv=d.xy/(h+.08)*float2(2.2,1.12)+float2(.007*t,2);
+    float cloud=N.fb(uv+N.fb(uv*1.32)*1.37);
+    float3 lit=lerp(float3(.24,.32,.52),float3(1.55,1.43,1.29),smoothstep(.36,.83,cloud));
+    if(s<.5){
+        col=lerp(col,float3(.96,.163,.502),smoothstep(.03,.34,h)*(1-smoothstep(.34,.7,h)));
+        lit=lerp(float3(1.62,.46,.37),float3(.29,.084,.34),smoothstep(.54,.78,cloud));
+    }
+    if(s>9.5 || abs(s-8.)<.5){
+        float tint=smoothstep(.05,.48,h);
+        float3 mid=s>10.5?float3(.83,.212,.357):float3(.96,.54,.414);
+        col=lerp(col,mid,smoothstep(.02,.19,h)*(1-tint)*.55);
+        lit=lerp(float3(.202,.135,.27),float3(1.36,.665,.36),smoothstep(.52,.77,cloud));
+        lit=lerp(lit,float3(.336,.264,.437),tint*.57);
+    }
+    col=lerp(col,lit,smoothstep(.48,.73,cloud)*smoothstep(.01,.12,h)*.91);
+    if(s>.5 && s<2.5){
+        float rimlight=pow(saturate(dot(d,sun)),5.);
+        col=lerp(col,float3(.63,.79,.74),.26+.36*(1-h));
+        col+=float3(.58,.53,.36)*rimlight;
+    }
+    float a=distance(d,sun);
+    col+=(s<.5?float3(1.16,.72,.25):float3(.76,.66,.44))*(exp(-a*6.4)+.34*exp(-a*21));
+    col+=float3(6,5.4,4.8)*(1-smoothstep(.018,.021,a));
+    float wet=smoothstep(-.002,.002,lensDepth-nearPlane*(d.z-dot(gradient,d.xy)))*(1.-smoothstep(.01,.15,abs(eyeHeight-lensHeight)));
+    float3 ocean=float3(.002,.026,.078)+float3(.002,.061,.084)*smoothstep(-.81,.2,d.z);
+    return lerp(col,ocean,wet);
+}
+/// @name Experiments/DreamHydroLab/M_HydroLabSky
+export void M_HydroLabSky(inout material m){m.EmissiveColor=Atmosphere(Study,Phase,LensDepth,LensHeight,NearM,UE.CameraPosition().z,float2(LensDx,LensDy));}

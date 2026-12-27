@@ -1,0 +1,178 @@
+#pragma material(Domain = Surface, BlendMode = Masked, ShadingModel = Unlit, TwoSided = true, Backend = Graph)
+uniform float Study = 0;
+uniform float Phase = 0;
+uniform float LensDepth = -1;
+uniform float LensHeight = 100;
+uniform float NearM = .1;
+uniform float LensDx = 0;
+uniform float LensDy = 0;
+/// @default /Engine/EngineResources/WhiteSquareTexture
+uniform Texture2D WindField;
+/// @default /Engine/EngineResources/Black
+uniform Texture2D IceMotion;
+
+/// @custom
+float3 FloeOffset(float2 localXY,float2 indexZ,float4 plane,float4 tilt,float s)
+{
+    if(s<10.5 || indexZ.x<=0.) return float3(0,0,0);
+    float2 shift=localXY*plane.x+float2(-localXY.y,localXY.x)*plane.y;
+    float height=tilt.x+dot(localXY+shift,tilt.yz)+indexZ.y*tilt.w;
+    return float3(shift+plane.zw,height)*100.;
+}
+
+/// @custom
+float3 Shore(float3 pos,float4 dye,float s,float t,float4 dx,float4 dy,float4 wave,float2 chart)
+{
+    struct NoiseField {
+        float hash(float2 p) {
+            float3 v=frac(p.xyx*float3(.1031,.1030,.0973));
+            v+=dot(v,v.yzx+33.33); return frac((v.x+v.y)*v.z);
+        }
+        float n(float2 p) {
+            float2 i=floor(p),f=frac(p); f=f*f*(3-2*f);
+            return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
+        }
+        float fb(float2 p) {return n(p)*.54+n(p*2.08+12)*.26+n(p*4.3)*.13+n(p*9.02)*.07;}
+    } N;
+    float3 p=pos*.01;
+    float2 q=p.xy+float2(.53,1.35)*p.z;
+    float3 col=dye.rgb;
+    float details=(N.fb(q*8)-.5)*.65+(N.fb(q*53)-.5)*.65+.18*(N.n(q*269)-.5);
+    col*=1+dye.a*details;
+    float3 eye=normalize(Parameters.CameraVector);
+    if(abs(s-7.)<.5 && dye.a<.1){
+        // Flow lines follow the moving cross-section over the crest and into the curl.
+        float2 q0=chart*float2(5.8,1.45)-float2(.28,2.4)*t;
+        float rope=N.fb(q0+N.n(q0*.55));
+        float filaments=N.fb(q0*float2(5.,2.4)+rope*2.);
+        float highlights=smoothstep(.58,.82,filaments*.64+rope*.43);
+        float haze=smoothstep(.13,.64,dye.r);
+        float threads=N.fb(q0*float2(17.,3.7)+filaments*1.7+rope);
+        float lace=smoothstep(.48,.84,threads*.77+.34*filaments);
+        float spray=smoothstep(.41,.88,haze*.69+.36*rope+.25*threads);
+        col*=.45+.68*rope+.29*filaments+.11*threads;
+        col+=float3(.084,.232,.243)*lace*lace;
+        col=lerp(col,float3(.73,.94,.97)*(.4+.91*threads),spray*.63);
+        col+=highlights*float3(.19,.28,.29)*(.3+.8*haze);
+        col=lerp(col,float3(.83,.96,1.04),haze*smoothstep(.55,.82,rope)*.68);
+    }
+    if(abs(s-6.)<.5 && abs(dye.a-.79)<.025){
+        float wet=1.-smoothstep(.025,.31,p.z+.052*(N.fb(p.xy*3)-.46));
+        float3 l=normalize(float3(.69,-.48,.77));
+        float spec=pow(saturate(dot(reflect(-eye,float3(0,0,1)),l)),55.);
+        col=col*(1.-.34*wet)+wet*(spec*.58+.019)*float3(.97,.92,.77);
+    }
+    if(abs(s-9.)<.5){
+        float exposure=smoothstep(.29,.67,N.fb(p.xy*1.13+float2(.35,-.59)*p.z)+.12*details);
+        col*=lerp(float3(.54,.65,.67),float3(1.21,1.18,.98),exposure);
+        if(p.z<.48){
+            float wet=1.-smoothstep(.014,.32,p.z+.17*details);
+            col*=lerp(1.,.38,wet);
+            col+=wet*float3(.019,.048,.012)*smoothstep(.2,.55,N.fb(q*8));
+        }
+    }
+    if(abs(s-5.)<.5 || s>9.5){
+        float grain=N.fb(q*4+N.n(q*23)*.6);
+        float inclusions=N.n(q*313.);
+        float micro=pow(saturate(1.-abs(N.fb(q*float2(46,7))-.47)*8),4.);
+        if(s>9.5){
+            // Deformed strata on the cliff faces, packed snow on the caps.
+            float2 wall=float2(p.y+.7*p.x,p.z);
+            float drift=N.fb(wall*.92);
+            float strata=N.fb(wall*float2(1.13,13.7)+drift*float2(.22,3.4));
+            float veins=smoothstep(.63,.84,N.fb(wall*float2(11.,1.45)+float2(drift*2.,.37)));
+            float frost=smoothstep(.24,.73,grain+.26*strata-.08);
+            float edge=pow(1.-abs(eye.z),3.);
+            if(abs(dye.a-.22)<.024){
+                float submerged=1.-smoothstep(.025,.39,p.z+.095*drift);
+                col=lerp(col*float3(.44,.68,.83),float3(.72,.92,1.),.42*frost+.16*strata);
+                col*=.69+.39*drift+.16*inclusions;
+                col*=1.-.51*veins;
+                col=lerp(col,float3(.016,.146,.228),submerged*.67);
+                col+=float3(.07,.14,.16)*smoothstep(.58,.82,strata)*edge;
+            }else{
+                col*=.77+.42*grain;
+                col+=float3(.21,.123,.083)*frost*frost;
+            }
+        }else if(abs(dye.a-.44)<.024){
+            float haze=smoothstep(.46,.76,grain);
+            float glint=pow(1-saturate(eye.z+.06*grain),3.);
+            float3 reflection=lerp(float3(.052,.112,.17),float3(.39,.5,.59),N.fb(q*1.4));
+            col=lerp(col*float3(.57,.71,.81),reflection,.22+glint*.63);
+            col+=float3(.37,.52,.64)*(haze*(.32+.5*inclusions)+.13*micro+smoothstep(.928,.99,inclusions)*.68);
+        }else if(abs(dye.a-.22)<.024){
+            float split=smoothstep(.53,.74,N.fb(q*float2(13,43)+p.z*9));
+            col*=float3(.38,.65,.77)+float3(.51,.57,.6)*split;
+            col+=float3(.24,.38,.45)*pow(split,5)*micro;
+        }else if(abs(dye.a-.68)<.024){
+            col*=.86+.28*inclusions;
+            col+=float3(.025,.033,.042)*pow(1.-abs(eye.z),4)*grain;
+        }
+    }
+    if(p.z<0){
+        // Approximate photon convergence. The distortion gradient comes from
+        // the same periodic ripple slopes as the visible surface. Convert
+        // central differences to inverse metres, choose focus with depth.
+        float2 ax=dx.xy*(64./5.82), ay=dy.xy*(64./5.82);
+        float depth=-p.z;
+        float focusDepth=clamp(depth,.15,2.5)*.265;
+        float area=abs((1.+ax.x*focusDepth)*(1.+ay.y*focusDepth)-ax.y*ay.x*focusDepth*focusDepth);
+        float energy=min(4.8,rcp(max(.12,area)));
+        float net=.37*clamp(wave.a,.15,4.)+.63*energy;
+        bool reef=s>2.5&&s<3.5;
+        if(reef){
+            float coral=1-smoothstep(.018,.047,abs(dye.a-.58));
+            float sand=1-smoothstep(.018,.047,abs(dye.a-.79));
+            col*=lerp(float3(1,1,1),float3(1.38,.94,1.03),coral);
+            col*=lerp(float3(1,1,1),float3(1.1,1.2,1.18),sand);
+            col*=lerp(.39+net*.58,1.,smoothstep(1.8,3.6,depth));
+        }else{
+            col*=lerp(.71+.33*net,1.,smoothstep(1.,2.5,depth));
+        }
+    }else if(s<2.5 && dye.a>.8 && p.z<.18){
+        float wet=1.-smoothstep(.012,.162,p.z+.07*(N.fb(q*18.)-.5));
+        col=col*(1.-.36*wet)+float3(.056,.071,.083)*wet*pow(N.n(q*44),5.);
+    }
+    float dist=length(p.xy);
+    float3 mist=s<.5?float3(.87,.35,.51):float3(.56,.78,.93);
+    if(s>9.5) mist=s>10.5?float3(.67,.36,.51):float3(.73,.66,.75);
+    if(abs(s-8.)<.5) mist=float3(.92,.611,.339);
+    if(abs(s-9.)<.5) mist=float3(.52,.695,.446);
+    return lerp(col,mist,1-exp(-max(0,dist-10)*(s<.5?.018:.006)));
+}
+/// @custom
+float3 ImmersedBed(float3 col,float3 world,float3 eye,float s,float lensDepth,float lensHeight,float nearPlane,float2 gradient)
+{
+    // A reflection pass mirrored into the air must keep its unfiltered radiance.
+    float3 delta=(world-eye)*.01;
+    float dist=max(.0001,length(delta));
+    float path=max(0.,dist-nearPlane);
+    float immersion=smoothstep(-.002,.002,lensDepth-nearPlane*(delta.z-dot(delta.xy,gradient))/dist);
+    immersion*=1.-smoothstep(.01,.15,abs(eye.z-lensHeight));
+    float3 sigma=s<.5?float3(1.16,.628,.504):(s<3.5?float3(.51,.184,.119):float3(.81,.323,.267));
+    float3 deep=s<.5?float3(.006,.052,.073):(s<3.5?float3(.006,.224,.254):
+                (s<5.5?float3(.003,.069,.119):float3(.008,.082,.064)));
+    return lerp(col,lerp(deep,col,exp(-path*sigma)),immersion);
+}
+
+/// @name Experiments/DreamHydroLab/M_HydroLabBank
+export void M_HydroLabBank(inout material m)
+{
+    float2 plate=UE.TexCoord(Index = 1);
+    float4 plane=IceMotion.SampleLevel(float2(plate.x,.25),0);
+    float4 tilt=IceMotion.SampleLevel(float2(plate.x,.75),0);
+    m.WorldPositionOffset=FloeOffset(UE.TexCoord(Index = 0),plate,plane,tilt,Study);
+    float3 pos=UE.WorldPosition();
+    float3 eye=UE.CameraPosition();
+    m.OpacityMask=step(-1.0,pos.z)+step(0.0,eye.z)+step(abs(eye.z-LensHeight),.15);
+    float2 entry=(pos.xy+pos.z*float2(.29,-.23))*.01/5.82;
+    float2 ux=float2(.0078125,0);
+    float2 uy=float2(0,.0078125);
+    float2 scale=float2(127,127)/float2(128,384);
+    float2 offset=float2(.5,128.5)/float2(128,384);
+    float4 dx=WindField.Sample(frac(entry+ux)*scale+offset)-WindField.Sample(frac(entry-ux)*scale+offset);
+    float4 dy=WindField.Sample(frac(entry+uy)*scale+offset)-WindField.Sample(frac(entry-uy)*scale+offset);
+    float4 wave=WindField.Sample(frac(entry)*scale+offset);
+    float3 land=Shore(pos,UE.VertexColor(),Study,Phase,dx,dy,wave,UE.TexCoord(Index = 0));
+    m.EmissiveColor=ImmersedBed(land,pos,eye,Study,LensDepth,LensHeight,NearM,float2(LensDx,LensDy));
+}

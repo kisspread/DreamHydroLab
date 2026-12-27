@@ -1,0 +1,233 @@
+#pragma material(Domain = Surface, BlendMode = Opaque, ShadingModel = Unlit, TwoSided = true, Backend = Graph)
+uniform float Study = 0;
+uniform float Phase = 0;
+// Positive below the interpolated surface, metres.
+uniform float LensDepth = -1;
+uniform float NearM = .1;
+uniform float LensDx = 0;
+uniform float LensDy = 0;
+/// @default /Engine/EngineResources/Black
+uniform Texture2D AirMap;
+uniform float Amplitude = 1;
+/// @default /Engine/EngineResources/WhiteSquareTexture
+uniform Texture2D WindField;
+/// @default /Engine/EngineResources/WhiteSquareTexture
+uniform Texture2D ReflectionMap;
+/// @default /Engine/EngineResources/WhiteSquareTexture
+uniform Texture2D BedMap;
+/// @default /Engine/EngineResources/Black
+uniform Texture2D Plume;
+
+/// @custom
+float4 Bending(float3 p,float2 slope,float3 grad,float s,float amp,float time)
+{
+    float3 g=normalize(grad);
+    g*=sign(g.z);
+    float micro=s<.5?.39:(s<1.5?.97:(s<2.5?.7:(s<3.5?.33:(s<4.5?1.05:.27))));
+    if(s>5.5) micro=s<7.5?.5:(s<8.5?.63:(s<9.5?.24:.38));
+    float3 n=normalize(g-float3(slope*micro*amp,0));
+    float2 shift=n.yx*float2(.14,-.17);
+    return float4(n.xy,shift);
+}
+
+// The reflected view looks down at the bed. Transmit the cone of light
+// inside the critical angle through a second, wider upward-facing camera.
+/// @custom
+float3 WindowUV(float2 xy)
+{
+    float3 n=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+    float3 incoming=-normalize(Parameters.CameraVector);
+    float3 outDir=refract(incoming,-n,1.333);
+    float2 q=float2(outDir.y,outDir.x)/max(.015,outDir.z);
+    // Water-to-air Fresnel. A zero refracted ray is total internal reflection.
+    float ci=max(.001,saturate(dot(incoming,n)));
+    float ct=max(0.,dot(n,outDir));
+    float2 rs=float2(1.333*ci-ct,ci-1.333*ct)/float2(1.333*ci+ct,ci+1.333*ct);
+    float transmit=(1.-.5*dot(rs,rs))*smoothstep(.018,.128,outDir.z);
+    return float3(saturate(.5+q*.079192),transmit);
+}
+
+/// @custom
+float3 Optics(float3 p,float2 xy,float3 refl,float4 bottom,float4 air,float s,float t,float amp,float z,float2 current,float2 traceData)
+{
+    struct NoiseField {
+        float hash(float2 p) {
+            float3 v=frac(p.xyx*float3(.1031,.1030,.0973));
+            v+=dot(v,v.yzx+33.33); return frac((v.x+v.y)*v.z);
+        }
+        float n(float2 p) {
+            float2 i=floor(p),f=frac(p); f=f*f*(3-2*f);
+            return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
+        }
+        float fb(float2 p) {return n(p)*.54+n(p*2.08+12)*.26+n(p*4.3)*.13+n(p*9.02)*.07;}
+    } N;
+    float3 view=normalize(Parameters.CameraVector);
+    float3 n=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+    float3 ray=reflect(-view,n);
+    float3 sun=normalize(s<.5?float3(1,-.24,.2):(s>3.5&&s<4.5?float3(1,.46,.3):float3(.62,-.47,.68)));
+    if(s>5.5) sun=normalize(s<7.5?float3(.69,-.48,.77):(s<8.5?float3(1,.13,.239):
+        (s<9.5?float3(.78,.31,.53):(s<10.5?float3(1,-.32,.14):float3(1,.38,.092)))));
+    // Unpolarised dielectric interface. Use the capture depth at the bent ray
+    // rather than distance from the world origin as the water-column length.
+    float ci=max(.001,saturate(dot(view,n)));
+    float ct=sqrt(saturate(1.-(1.-ci*ci)/(1.333*1.333)));
+    float2 rs=float2(ci-1.333*ct,ct-1.333*ci)/float2(ci+1.333*ct,ct+1.333*ci);
+    float f=.5*dot(rs,rs);
+    float path=clamp((bottom.a-z)*.01,.0,30.);
+    float3 bed=bottom.rgb;
+    bool lake=s<.5;
+    bool reef=s>2.5 && s<3.5;
+    float3 deep=lake?float3(.026,.026,.069):(s<2.5?float3(.004,.090,.093):(reef?float3(.003,.174,.202):float3(.006,.048,.078)));
+    float3 absorb=lake?float3(1.24,.79,.64):(reef?float3(.64,.23,.16):float3(1.44,.59,.56));
+    if(s>5.5){
+        if(s<7.5){
+            deep=float3(.003,.151,.203);
+            absorb=float3(.78,.245,.19);
+        }else if(s<8.5){
+            deep=float3(.007,.048,.042);
+            absorb=float3(1.28,.58,.67);
+        }else if(s<9.5){
+            deep=float3(.043,.077,.028);
+            absorb=float3(1.15,.93,1.61);
+        }else{
+            deep=s<10.5?float3(.005,.068,.132):float3(.009,.026,.086);
+            absorb=float3(1.14,.46,.285);
+        }
+    }
+    float3 pass=exp(-path*absorb);
+    float3 water=lerp(deep,bed,pass);
+    if(s>3.5 && s<4.5) water=deep;
+    float gleam=pow(saturate(dot(ray,sun)),s<.5?520:300);
+    float3 col=lerp(water,refl,saturate((lake?.115:.036)+f*.945));
+    col+=float3(2.8,2.46,1.88)*gleam*(lake?1.0:.58);
+    float foam=0;
+    if(s>.5 && s<2.5) {
+        float2 u=p.xy;
+        float2 v=float2(-current.x,current.y);
+        float speed=length(v);
+        float a=frac(t*.83), b=frac(a+.5);
+        float2 p0=u-v*(a-.5)/.83;
+        float2 p1=u-v*(b-.5)/.83;
+        float blend=abs(2.*a-1.);
+        float turb=lerp(N.fb(p0*float2(2.2,4.6)+1.8*xy),N.fb(p1*float2(2.2,4.6)+1.8*xy),blend);
+        float lace=lerp(N.fb(p0*float2(9.,16.)+turb*3.8),N.fb(p1*float2(9.,16.)+turb*3.8),blend);
+        float core=traceData.x*(s<1.5?.81:1.06)+traceData.y*.62+.17*smoothstep(1.03,2.3,speed);
+        foam=smoothstep(.94,1.44,core+turb*.81+lace*.59-.165);
+        float streak=smoothstep(.44,.81,lace)*smoothstep(.035,.5,traceData.x);
+        foam=saturate(foam+streak*.26);
+        if(s>1.5){
+            // Deep cloud and ascending bubbles scatter below the existing surface lace.
+            float density=saturate(.88*air.y+.54*air.x);
+            float3 scattering=lerp(float3(.025,.38,.40),float3(.38,.77,.74),air.x);
+            col=lerp(col,scattering,density*(.55+.41*turb));
+            foam=saturate(foam+air.z*smoothstep(.41,.75,lace)*.68);
+            foam=saturate(foam+(1.-foam)*air.a*(.42+.58*smoothstep(.3,.7,lace)));
+        }
+        col=lerp(col,float3(.69,.88,.91)*(.46+lace*.9),foam);
+    }
+    if(s>5.5){
+        // Blend two advected noise samples rather than dragging a static white mask.
+        float a=frac(t*.76), b=frac(a+.5);
+        float2 v=current/.76;
+        float2 u=p.xy+xy*.125;
+        float2 u0=u-v*(a-.5),u1=u-v*(b-.5);
+        float w=abs(a*2.-1.);
+        float cover=saturate(traceData.x);
+        float airiness=saturate(traceData.y);
+        float density=lerp(N.fb(3.8*u0),N.fb(3.8*u1),w);
+        float bubbles=lerp(N.fb(u0*16.+density*3.),N.fb(u1*16.+density*3.),w);
+        float strands=smoothstep(.4,.81,.42*density+.58*bubbles+.35*cover);
+        float white=saturate(cover*(.39+.9*strands)+airiness*.49*strands);
+        float cells=N.n(u*58.+density*4.);
+        float fringe=smoothstep(.14,.81,bubbles*.56+cells*.44+cover*.37);
+        white*=.55+.51*fringe;
+        if(abs(s-8.)<.5){
+            // Turbulent air remains visible underneath gaps in the propeller froth.
+            col=lerp(col,float3(.063,.196,.168),airiness*.81);
+            white=white*(.19+.72*smoothstep(.35,.76,density*.54+bubbles*.46+.14*cover));
+        }
+        if(abs(s-9.)<.5) white*=.42;
+        if(abs(s-6.)<.5){
+            float holes=smoothstep(.32,.69,bubbles*.66+cells*.34);
+            white*=.31+.76*holes;
+        }
+        float3 foamTint=s>9.5?float3(.78,.85,.97):float3(.81,.945,.952);
+        if(abs(s-8.)<.5) foamTint=float3(.95,.79,.56);
+        if(s<7.5) col+=float3(.006,.121,.097)*smoothstep(.04,.61,p.z);
+        col=lerp(col,foamTint*(.68+.54*bubbles),white);
+    }
+    if(reef){
+        float wet=1.-smoothstep(.08,.52,path);
+        float wash=N.fb(p.xy*4.3+xy*5+float2(.27,-.42)*t);
+        float edge=smoothstep(.58,.83,wet*.48+wash*.58+.12*cos(path*22.+t*3.4));
+        col=lerp(col,float3(.73,.94,.98),edge*wet);
+    }
+    if(s>3.5 && s<4.5){
+        float lift=p.z/max(amp,.2);
+        float crest=smoothstep(.45,1.02,lift+.14*N.fb(p.xy*3)+.23*length(xy));
+        float back=pow(saturate(dot(-view,sun)*.7+.4),3);
+        col+=float3(.011,.111,.11)*back*smoothstep(.14,.86,lift);
+        col+=float3(.006,.068,.069)*smoothstep(-.25,.55,p.z);
+        col=lerp(col,float3(.74,.89,.94),crest*smoothstep(.48,.79,N.fb(p.xy*float2(5,12)+t*.6+xy)));
+    }
+    return lerp(col,s<.5?float3(.77,.24,.32):float3(.46,.67,.81),smoothstep(23,125,length(p.xy))*.85);
+}
+/// @custom
+float3 Waterline(float3 above,float4 mirror,float3 sky,float transmission,float depth,
+                 float3 slope,float z,float nearPlane,float s,float2 gradient)
+{
+    float3 v=normalize(Parameters.CameraVector);
+    float3 g=normalize(slope);
+    float distanceM=max(0.,z*.01);
+    // Close to the wave use the actual side of the two-sided mesh. This lets the
+    // bottom and the underside of the wave appear in different parts of one image.
+    float face=1.-smoothstep(-.026,.026,dot(v,g));
+    float lens=depth+nearPlane*(v.z-dot(v.xy,gradient));
+    float wet=lerp(face,smoothstep(-.004,.004,lens),smoothstep(.004,.024,abs(lens)));
+    float3 deep=s<.5?float3(.006,.052,.073):(s<3.5?float3(.006,.224,.254):
+                (s<5.5?float3(.003,.069,.119):float3(.008,.082,.064)));
+    float3 sigma=s<.5?float3(1.16,.628,.504):(s<3.5?float3(.51,.184,.119):float3(.81,.323,.267));
+    // Attenuate the reflected leg under water as well as the eye-to-surface leg.
+    // A sky hit beyond the ocean horizon has no bottom radiance to reflect.
+    float reflectedPath=max(0.,(mirror.w-z)*.01);
+    float3 internal=lerp(deep,mirror.rgb,exp(-sigma*min(40.,reflectedPath)));
+    internal*=float3(.72,.78,.82);
+    if(abs(s-4.)<.5) internal=deep*(.62+.6*saturate(v.z+.5));
+    float3 below=lerp(internal,sky,transmission);
+    below=lerp(deep,below,exp(-sigma*max(0.,depth)/max(.12,-v.z)));
+    float3 result=lerp(above,below,wet);
+    float rim=1.-smoothstep(nearPlane,nearPlane+.022,distanceM);
+    return result*(1.-.39*rim)+float3(.071,.16,.17)*rim*rim;
+}
+
+/// @name Experiments/DreamHydroLab/M_HydroLabWater
+export void M_HydroLabWater(inout material m)
+{
+    float3 pos=UE.WorldPosition()*.01;
+    float2 uv=UE.ScreenPosition().ViewportUV;
+    float2 current=UE.TexCoord(Index = 1);
+    float2 traceData=UE.TexCoord(Index = 2);
+    float2 q=pos.xy+float2(Phase*step(.5,Study)*(1-step(2.5,Study))*1.15,0);
+    float4 a=WindField.Sample((frac(q/26.4)*127+0.5)/float2(128,384));
+    float4 b=WindField.Sample((frac(q/5.82)*127+float2(.5,128.5))/float2(128,384));
+    float4 c=WindField.Sample((frac(q/1.52)*127+float2(.5,256.5))/float2(128,384));
+    float3 g=float3(UE.TexCoord(Index = 0),1.0);
+    float4 dir=Bending(pos,a.xy+b.xy+c.xy*.29,g,Study,Amplitude,Phase);
+    float4 reflected=ReflectionMap.Sample(clamp(float2(uv.x,1-uv.y)+dir.zw,.002,.998));
+    float3 r=reflected.rgb;
+    float3 window=WindowUV(dir.xy);
+    float3 sky=AirMap.Sample(window.xy).rgb;
+    float2 transmission=clamp(uv-dir.zw*.64,.002,.998);
+    float4 bent=BedMap.Sample(transmission);
+    float4 straight=BedMap.Sample(uv);
+    float z=UE.PixelDepth();
+    float4 bottom=lerp(straight,bent,smoothstep(0.0,17.0,bent.a-z));
+    float2 pool=float2(((3.055882-pos.x)*340./23.+.5)/96.,pos.y/9.2+.5);
+    float2 rayOffset=dir.xy*float2(-.031,.024);
+    float4 nearAir=Plume.Sample(saturate(pool+rayOffset*.3));
+    float4 farAir=Plume.Sample(saturate(pool+rayOffset));
+    float border=min(min(pool.x,pool.y),min(1-pool.x,1-pool.y));
+    float4 air=float4(nearAir.x,farAir.y,nearAir.z,nearAir.a)*saturate(border*18.);
+    float3 above=Optics(pos,dir.xy,r,bottom,air,Study,Phase,Amplitude,z,current,traceData);
+    m.EmissiveColor=Waterline(above,reflected,sky,window.z,LensDepth,g,z,NearM,Study,float2(LensDx,LensDy));
+}

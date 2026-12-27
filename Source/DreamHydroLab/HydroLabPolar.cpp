@@ -404,8 +404,8 @@ bool FPack::Update(float Time,UTextureRenderTarget2D* Output,FString& Error)
     Job.Scalars.Add(TEXT("Melt"),FHydroPolar::Melt(Time));
     if(!LastTime.IsSet())
     {
-        const auto Plugin=IPluginManager::Get().FindPlugin(TEXT("DreamHydro"));
-        if(!Plugin){Error=TEXT("Missing DreamHydro");return false;}
+        const auto Plugin=IPluginManager::Get().FindPlugin(TEXT("DreamHydroLab"));
+        if(!Plugin){Error=TEXT("Missing DreamHydroLab");return false;}
         if(!Pipeline.LoadSharedFile(Plugin->GetBaseDir()/TEXT("DreamSource/Compute/IcePack.dcomp"),Error))return false;
         const auto& Plates=PackGeometry();
         if(Plates.Num()>MaxPlates){Error=TEXT("Ice atlas capacity exceeded");return false;}

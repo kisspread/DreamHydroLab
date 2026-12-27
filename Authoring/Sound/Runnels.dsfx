@@ -1,0 +1,131 @@
+sound hydro.runnels
+# Live controls are supplied by the water simulation. Audition is editor-only.
+preview 12 s
+clock 100 Hz
+seed 74113 mulberry32
+input level range 0 1 default 0
+input depth range 0 1 default 0
+input brook range 0 1 default 0
+input panWater range -1 1 default 0
+input panHit range -1 1 default 0
+input motor range 0 1 default 0
+# A negative contact is a small stone. Positive contacts retain the general splash.
+input ripple range -1 1 default 0
+input bubble range 0 1 default 0
+audition {
+  level=.84
+  bubble=.23
+  brook=.19
+  ripple=if(time>2 && time<2.06,-.9,0)
+  motor=clamp((time-4)*1.4,0,1)*clamp(7-time,0,1)
+  depth=clamp(time-9,0,1)
+}
+resources {
+  deep=buffer.brown_loop(4.71s,random=mulberry32,crossfadeFrames=4096,step=.02,level=3.5)
+  surf=buffer.pink(4.37s)
+}
+bus bay {
+  sum=gain() -> ear=lowpass(cutoffHz=15600,q=.64) -> gate=gain(level=0) -> out=compressor(thresholdDb=-8,kneeDb=6,ratio=10,attackSeconds=.002,releaseSeconds=.19)
+  noise(buffer=deep,playbackRate=1.93,offset=1.22) -> riffle=bandpass(cutoffHz=1050,q=1.67) -> spill=gain(level=0) -> centre=pan(position=0) -> sum
+  mod.sine(frequencyHz=5.76,amplitude=135,offset=0) -> riffle:cutoffHz
+  mod.sine(frequencyHz=9.24,amplitude=80,offset=0) -> riffle:cutoffHz
+  noise(buffer=deep,playbackRate=1.64,offset=2.15) -> engineBand=bandpass(cutoffHz=115,q=2.8) -> diesel=gain(level=0) -> rotor=gain(level=.78) -> centre
+  noise(buffer=surf,playbackRate=1.41,offset=1.85) -> cavitation=bandpass(cutoffHz=645,q=.83) -> churn=gain(level=0) -> rotor
+  crank=mod.sine(frequencyHz=20,amplitude=.26,offset=0) -> rotor:level
+  blade=mod.sine(frequencyHz=60,amplitude=.12,offset=0) -> rotor:level
+}
+# Splash crown, then the closing air cavity. Separate from the turbulent jet.
+voice stone[1] {
+  edge=noise(buffer=surf,offset=.75) -> bandpass(cutoffHz=2250,q=.68) -> lip=gain(level=0) -> spot=pan(position=0) -> bay.sum
+  hollow=sine(hz=310) -> throat=gain(level=0) -> spot
+  core=noise(buffer=surf,offset=2.36) -> bandpass(cutoffHz=640,q=1.5) -> slap=gain(level=0) -> spot
+  air=sine(hz=525) -> closure=gain(level=0) -> spot
+}
+voice drive[1] {
+  shaft=sine(hz=78) -> turn=gain(level=0) -> bay.rotor
+  tooth=sine(hz=156) -> ring=gain(level=0) -> bay.rotor
+  buzz=sine(hz=234) -> overtone=gain(level=0) -> bay.rotor
+}
+voice bead[10] {
+  tone=sine(hz=470) -> amp=gain(level=0) -> pos=pan(position=0) -> bay.sum
+}
+memory { slot=0; pitch=0; amp=0; life=0; atTime=0; froth=0; eddy=1; oldTap=0; tap=0; jet=0; size=0; power=0; scatter=0 }
+start { all bead; all drive; all stone }
+state idle { tick mix }
+rule mix {
+  eddy=eddy*.76+rand(.06,.42)
+  tap=max(ripple,tap*.87)
+  froth=clamp(bubble+.67*tap,0,1)
+  jet=motor*(.92+.05*sin(time*10.17)+.038*sin(time*4.65))
+  bay.gate:level=target(level,.021) at now
+  bay.ear:cutoffHz=target(16200*pow(.034,depth),.045) at now
+  bay.spill:level=target(.66*brook*eddy+.33*tap,.021) at now
+  bay.riffle:cutoffHz=target(692+365*brook+180*eddy,.036) at now
+  bay.centre:position=target(if(tap>.01,panHit,panWater),.039) at now
+  bay.diesel:level=target(.92*jet,.044) at now
+  bay.engineBand:cutoffHz=target(81+96*jet,.053) at now
+  bay.churn:level=target(.56*jet*eddy,.034) at now
+  bay.cavitation:cutoffHz=target(390+790*motor,.037) at now
+  drive[0].shaft:hz=target(56+68*jet,.089) at now
+  drive[0].tooth:hz=target(112+136*jet,.087) at now
+  drive[0].buzz:hz=target(168+204*jet,.09) at now
+  drive[0].turn:level=target(.092*jet,.072) at now
+  drive[0].ring:level=target(.042*jet*eddy,.048) at now
+  drive[0].overtone:level=target(.034*jet,.039) at now
+  bay.crank:frequencyHz=target(19+31*jet,.065) at now
+  bay.blade:frequencyHz=target(57+93*jet,.065) at now
+  if ripple>.1 && oldTap<=.1 then splash
+  if ripple<-.1 && oldTap>=-.1 && level>.01 then pebble
+  oldTap=ripple
+  if level>.01 && froth>.01 then bubbles
+}
+rule bubbles {
+  repeat floor(rand(0,1)+froth*2.14) then plop
+}
+rule plop {
+  atTime=now+rand(0,.009)
+  pitch=rand(195,430)*pow(5.9,rand(0,1))*(1-.38*depth)
+  life=.014+10/pitch
+  amp=rand(.015,.074)*(.63+.57*froth+.59*depth+.68*brook)
+  bead[slot].pos:position=clamp(panWater+rand(-.64,.64),-.97,.97) at atTime
+  bead[slot].tone:hz=keyexp(0,pitch,life,pitch*rand(1.09,1.46)) at atTime
+  bead[slot].amp:level=line(0,0,.0017,amp) at atTime
+  bead[slot].amp:level=target(0,life*.22) at atTime+.0017
+  slot=wrap(slot+1,10)
+}
+rule pebble {
+  size=rand(.9,1.11)
+  power=-ripple
+  stone[0].spot:position=panHit at now
+  stone[0].lip:level=line(0,0,.003,.35*power) at now
+  stone[0].lip:level=target(0,.011) at now+.003
+  stone[0].slap:level=line(0,0,.008,.64*power) at now+.003
+  stone[0].slap:level=target(0,.018) at now+.011
+  stone[0].hollow:hz=keyexp(0,334*size,.029,207*size,.063,261*size) at now+.006
+  stone[0].throat:level=line(0,0,.009,.093*power) at now+.006
+  stone[0].throat:level=target(0,.017) at now+.015
+  stone[0].air:hz=keyexp(0,402*size,.045,745*size) at now+.046
+  stone[0].closure:level=line(0,0,.004,.11*power) at now+.046
+  stone[0].closure:level=target(0,.013) at now+.05
+  scatter=0
+  repeat 6 then returnDrop
+}
+rule returnDrop {
+  atTime=now+.074+scatter*.035+rand(0,.022)
+  pitch=rand(680,2170)*size
+  amp=power*rand(.037,.083)/(1+.32*scatter)
+  bead[slot].pos:position=clamp(panHit+rand(-.22,.22),-.95,.95) at atTime
+  bead[slot].tone:hz=keyexp(0,pitch,.022,pitch*rand(1.14,1.43)) at atTime
+  bead[slot].amp:level=line(0,0,.0012,amp) at atTime
+  bead[slot].amp:level=target(0,.0068) at atTime+.0012
+  slot=wrap(slot+1,10)
+  scatter=scatter+1
+}
+rule splash {
+  bead[slot].pos:position=panHit at now
+  bead[slot].tone:hz=keyexp(0,165,.086,376) at now
+  bead[slot].amp:level=line(0,0,.003,.126) at now
+  bead[slot].amp:level=target(0,.021) at now+.003
+  slot=wrap(slot+1,10)
+}
+output bay.out

@@ -1,0 +1,48 @@
+// One transform per rigid floe. Centres, radius and swell are in metres.
+// Rows contain (cos-1, sin, dx, dy) and (heave, pitch, roll, thickness-1).
+pipeline IcePack {
+    input Plates:buffer<float4>(capacity=1024);
+    input Reach:buffer<float>(capacity=1024);
+    state Poses:texture2d<half4>(size=(1024,2));
+    param Time:float=0;
+    param Frozen:float=0;
+    param Melt:float=0;
+    hlslfun Drift {
+        threads=(64,1,1);
+        read Seeds:buffer<float4>;
+        read Extents:buffer<float>;
+        write Motion:texture2d<half4>;
+        param T:float; param Frost:float; param Thaw:float;
+        hlsl="""
+            float4 data=Seeds[Index];
+            float radius=Extents[Index];
+            if(radius<=0.){
+                Motion[uint2(Index,0)]=0;
+                Motion[uint2(Index,1)]=0;
+                return;
+            }
+            float angle=data.z+T*.56;
+            float mobility=data.w*(1.-.86*Frost);
+            float2 drift=float2(.34,.38)*mobility*float2(cos(angle),sin(angle))
+                        +float2(.24,.21)*sin(float2(.56,.46)*T);
+            float shrink=1.-mobility-.09*Thaw;
+            float yaw=.24*mobility*sin(angle*.72);
+            float4 plane=float4(cos(yaw)*shrink-1.,sin(yaw)*shrink,drift);
+            float solid=smoothstep(.35,.95,Frost);
+            float low=.36*(1.-.72*solid);
+            float h[5];
+            [unroll] for(uint i=0;i<5;i++){
+                float2 p=data.xy+drift+radius*float2(i==1?1.:(i==2?-1.:0.),i==3?1.:(i==4?-1.:0.));
+                float edge=-3.55+.77*sin(.9*p.y)+1.34*sin(.42*p.y+1.);
+                float gain=low+(1.-low)*exp(-max(0.,5.*(p.x-edge))/(70.-32.*solid));
+                h[i]=gain*(.093*sin(.6*p.x+.22*p.y-2.504*T)+.038*sin(.88*p.x-.94*p.y-3.554*T)
+                           +.018*cos(1.96*p.x+.71*p.y-4.522*T));
+            }
+            Motion[uint2(Index,0)]=plane;
+            Motion[uint2(Index,1)]=float4(h[0],(h[1]-h[2])/(2.*radius),(h[3]-h[4])/(2.*radius),-.41*Thaw);
+        """;
+    }
+    on tick {
+        pass Floes {run=Drift;over=elements(Plates);Seeds=Plates;Extents=Reach;Motion=Poses;T=Time;Frost=Frozen;Thaw=Melt;}
+    }
+}

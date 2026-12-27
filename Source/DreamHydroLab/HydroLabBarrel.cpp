@@ -95,8 +95,8 @@ bool FBarrel::Update(float Time,UTextureRenderTarget2D* Output,FString& Error)
     if(Output) Job.ExternalTextures.Add(TEXT("Motion"),Output);
     if(!LastTime.IsSet())
     {
-        const auto Plugin=IPluginManager::Get().FindPlugin(TEXT("DreamHydro"));
-        if(!Plugin){Error=TEXT("Missing DreamHydro");return false;}
+        const auto Plugin=IPluginManager::Get().FindPlugin(TEXT("DreamHydroLab"));
+        if(!Plugin){Error=TEXT("Missing DreamHydroLab");return false;}
         if(!Pipeline.LoadSharedFile(Plugin->GetBaseDir()/TEXT("DreamSource/Compute/Barrel.dcomp"),Error))return false;
         auto& Table=Job.Uploads.AddDefaulted_GetRef();
         Table.Name=TEXT("Geometry");
